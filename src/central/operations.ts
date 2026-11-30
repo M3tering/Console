@@ -50,6 +50,18 @@ export class OperationJournal {
       CREATE TABLE IF NOT EXISTS agent_result_acks(id TEXT NOT NULL,outcome TEXT NOT NULL,PRIMARY KEY(id,outcome));
       CREATE TABLE IF NOT EXISTS agent_replays(id TEXT NOT NULL,target TEXT NOT NULL,outcome TEXT NOT NULL,
         PRIMARY KEY(id,target));`);
+    // When each report arrived, for pruning settled history. Older journals: take ChirpStack's event time.
+    const columns = this.db.prepare('PRAGMA table_info(agent_operations)').all() as Array<{ name: string }>;
+    if (!columns.some(column => column.name === 'receivedAt')) {
+      this.db.exec('ALTER TABLE agent_operations ADD COLUMN receivedAt INTEGER');
+      const rows = this.db.prepare('SELECT id,event FROM agent_operations').all() as Array<{ id: string; event: string }>;
+      const set = this.db.prepare('UPDATE agent_operations SET receivedAt=? WHERE id=?');
+      this.db.transaction(() => { for (const row of rows) {
+        let time = NaN; try { time = Date.parse((JSON.parse(row.event) as { time?: string }).time || ''); } catch { /* use now */ }
+        set.run(Number.isFinite(time) ? time : Date.now(), row.id);
+      } })();
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS agent_operations_settled ON agent_operations(state,receivedAt)');
     // A process restart cannot turn a possibly delivered enqueue into a retry.
     const interrupted = this.db.prepare("SELECT id FROM agent_operations WHERE state IN ('owned','enqueue-started')").all() as Array<{ id: string }>;
     for (const row of interrupted) this.uncertain(row.id);
@@ -68,7 +80,7 @@ export class OperationJournal {
         return { operation: this.get(id)!, fresh: false };
       }
       const count = this.db.prepare('SELECT COUNT(*) AS n FROM agent_operations').get() as { n: number };
-      if (count.n >= this.capacity) throw new Error('Agent journal is full; retain idempotency records and stop ingestion.');
+      if (count.n >= this.capacity) throw new Error(`journal is full: ${count.n} of ${this.capacity} reports; raise AGENT_QUEUE_LIMIT or wait for settled reports to be pruned`);
       this.db.prepare('INSERT OR IGNORE INTO agent_counters(gateway) VALUES (?)').run(gateway);
       const devEui = event.deviceInfo.devEui.toLowerCase();
       // The next distinct report cancels permission to send all older unsent replies.
@@ -76,8 +88,8 @@ export class OperationJournal {
       const superseded = this.db.prepare(`UPDATE agent_operations SET state='superseded' WHERE gateway=? AND devEui=?
         AND state IN ('received','owned','decided','enqueue-started','uncertain')`).run(gateway, devEui).changes;
       if (superseded) this.db.prepare('UPDATE agent_counters SET superseded=superseded+? WHERE gateway=?').run(superseded,gateway);
-      this.db.prepare("INSERT INTO agent_operations(id,gateway,devEui,fingerprint,event,state) VALUES (?,?,?,?,?,'received')")
-        .run(id,gateway,devEui,fingerprint,JSON.stringify(event));
+      this.db.prepare("INSERT INTO agent_operations(id,gateway,devEui,fingerprint,event,state,receivedAt) VALUES (?,?,?,?,?,'received',?)")
+        .run(id,gateway,devEui,fingerprint,JSON.stringify(event),Date.now());
       for(const previous of supersededIds)this.emit(previous.id);
       return { operation: this.get(id)!, fresh: true };
     })();
@@ -144,6 +156,26 @@ export class OperationJournal {
       .run(outcome.id,target,JSON.stringify(outcome));
   }
   replays(target:Owner):Outcome[] {return (this.db.prepare('SELECT outcome FROM agent_replays WHERE target=? ORDER BY rowid').all(target) as Array<{outcome:string}>).map(row=>JSON.parse(row.outcome) as Outcome);}
+  /** Remove settled history so the journal never reaches its capacity: reports whose reply went out or
+   * was replaced, received before the cutoff. Never removed: anything still in progress or uncertain,
+   * each meter's newest report (it fences the next one), reports waiting to be handed over, and
+   * reports whose outcome central has not acknowledged yet. Running totals are kept.
+   * Under pressure (keepUnacknowledged=false), unacknowledged outcomes may go too: they only feed
+   * central's delivery record, unlike pending handovers, which billing needs and are always kept. */
+  prune(retentionMs:number,now=Date.now(),keepUnacknowledged=true):number{
+    if(!Number.isFinite(retentionMs)||retentionMs<0)throw new Error('Invalid journal retention.');
+    return this.db.transaction(()=>{
+      const removed=this.db.prepare(`DELETE FROM agent_operations AS o
+        WHERE o.state IN ('enqueued','queue-observed','superseded','rejected') AND o.receivedAt < ?
+        AND o.sequence <> (SELECT MAX(l.sequence) FROM agent_operations l WHERE l.gateway=o.gateway AND l.devEui=o.devEui)
+        AND NOT EXISTS (SELECT 1 FROM agent_replays r WHERE r.id=o.id)
+        AND (? = 0 OR NOT (o.attempted=1 AND NOT EXISTS (SELECT 1 FROM agent_result_acks a WHERE a.id=o.id
+          AND a.outcome=CASE WHEN o.state='enqueued' THEN 'enqueued' ELSE 'uncertain' END)))`).run(now-retentionMs,keepUnacknowledged?1:0).changes;
+      if(removed)this.db.prepare('DELETE FROM agent_result_acks WHERE id NOT IN (SELECT id FROM agent_operations)').run();
+      return removed;
+    })();
+  }
+  size():number{return (this.db.prepare('SELECT COUNT(*) AS n FROM agent_operations').get() as {n:number}).n;}
   replayed(target:Owner,id:string):void {this.db.prepare('DELETE FROM agent_replays WHERE id=? AND target=?').run(id,target);}
   private emit(id: string): void { const row=this.get(id); if(row) this.log({gateway:row.gateway,id:row.id,state:row.state,owner:row.owner}); }
   close(): void { this.db.close(); }

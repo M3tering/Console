@@ -4,6 +4,10 @@ services:
   updater:
     image: ${UPDATER_IMAGE:?Run ./auto-compose.sh; it sets the updater image from the checkout's repository}
     restart: unless-stopped
+    # Docker keeps container logs forever by default; cap them (5 files of 10 MB per container).
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     environment:
       REMOTE_UPDATES_ENABLED: ${REMOTE_UPDATES_ENABLED:-false}
       UPDATER_IMAGE_REPOSITORY: ${UPDATER_IMAGE_REPOSITORY:?Run ./auto-compose.sh; it sets the trusted image repository}

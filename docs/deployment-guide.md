@@ -190,6 +190,17 @@ a standalone Console:
 It prints, per meter, which nonces it sends, then the prover's answer. The lowest nonces go first because
 they are the ones the prover needs next.
 
+To see what is waiting for the prover without sending anything:
+
+```sh
+./prover-pending.sh            # per meter: confirmed nonce, pending count and range, first 10 readings
+./prover-pending.sh --show 50  # list the first 50 per meter
+./prover-pending.sh --show 0   # counts only
+```
+
+It also warns when the lowest pending nonce doesn't follow the confirmed one (a gap the prover must fill
+from elsewhere).
+
 Logs: `Sending N transactions to prover at …`, then `Prover response (text): …`.
 
 ## The Streamr app
@@ -404,6 +415,9 @@ docker compose logs -f agent      # one service
 docker compose ps
 ```
 
+Container logs are capped at 5 files of 10 MB per container (older lines are dropped), so they never fill
+the disk. This applies once `./auto-compose.sh` has recreated the containers.
+
 This works because `./auto-compose.sh` keeps two lines in `.env` up to date after each successful
 deploy: `COMPOSE_FILE` (the role's compose file) and `COMPOSE_PROJECT_NAME`. It doesn't change
 anything else in the file. The explicit form still works and is what you need for the gateway
@@ -413,6 +427,10 @@ updater, whose compose file is only added by the script:
 docker compose -f compose.gateway.yaml logs -f agent
 docker compose -f compose.gateway.yaml -f compose.updater.yaml logs -f updater
 ```
+
+**The agent's journal (managed gateways).** `./journal-status.sh` (or `sudo ./journal-status.sh`) shows
+how full it is, reports by state and meter, anything still in progress or uncertain, decisions waiting
+to be handed over to central and results central hasn't acknowledged. It only reads.
 
 **Following a meter report.** Each step logs one line with the reading and the reply:
 
@@ -440,6 +458,7 @@ The full signature and meter key are shortened in the logs; keys and tokens neve
 | Gateway: `Port 3011 is already used by …` | Another program uses the gateway Console's local fallback port. Add `GATEWAY_FALLBACK_PORT=3101` (any free port) to `.env` and rerun. Older setups used 3001, which clashes with ChirpStack's Basic Station bridge. |
 | Gateway shows **Offline** after a reboot although the gateway has internet; agent log says `Cannot reach central (EAI_AGAIN)` | Docker started the containers before the network (often Wi-Fi) had DNS, so they got empty DNS settings. They now restart themselves after 3 minutes without DNS and connect. To fix it at once: `docker compose restart console agent`. |
 | Gateway: agent online once, then **Offline** for good | Usually the gateway Console couldn't start, often because of a port clash. Check `logs console` and rerun `./auto-compose.sh`; it now says what's wrong. |
+| Gateway stops billing; agent log says `Agent journal refused a report (journal is full: …)` | The agent's journal reached `AGENT_QUEUE_LIMIT`. Versions before Nov 30, 2026 never removed settled reports, so a meter reporting every minute filled the default 10,000 in about 8 days. Update the gateway: settled reports older than `AGENT_JOURNAL_RETENTION_HOURS` (24) are now removed every minute, only the last hour is kept if the journal nears its limit, and the default limit is 50,000. To unblock at once, raise `AGENT_QUEUE_LIMIT` in `.env` and run `./auto-compose.sh`. Check a gateway with `./journal-status.sh`. |
 | Gateway: `This gateway is not enrolled yet` | Add the `AGENT_ENROLLMENT_TOKEN` line from central. |
 | Every reply is `state=OFF`; logs show `Failed to resolve ENS name: base-sepolia.verifier.unruggable.eth` | Known issue, see [Every meter is switched OFF](#known-issue-every-meter-is-switched-off). |
 | Gateway: `Agent enrollment failed` in agent logs | The token expired or was already used. Get a new one from the gateway's card. |
