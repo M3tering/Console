@@ -25,6 +25,22 @@ nano .env              # fill in API_TOKEN, APPLICATION_ID, ETHEREUM_PRIVATE_KEY
 Set `CONSOLE_ROLE=central` or `CONSOLE_ROLE=gateway` in `.env` for the other
 setups. Update any machine later with `git pull && ./auto-compose.sh`.
 
+## Console commands
+
+Run these in the Console folder. Use `sudo` in front if your user isn't in the `docker` group.
+Full details are in the [deployment guide](docs/deployment-guide.md).
+
+| Command | Where | What it does |
+|---|---|---|
+| `./auto-compose.sh` | Any machine | Installs or updates the Console for the role in `.env` (standalone, central or gateway). The first run creates `.env`. Update with `git pull && ./auto-compose.sh`; pin a build with `--image ghcr.io/<owner>/console:<tag>`. |
+| `./prover-pending.sh` | Central or standalone | Lists readings waiting for the prover: per meter, the nonce confirmed on-chain and the stored readings above it, and any gap. Read-only. `--show N`, `--show all`, `--show 0` (counts only). |
+| `./prover-batch.sh` | Central or standalone | Sends readings not yet confirmed on-chain to the prover now: each meter's lowest 100 nonces. `--limit N` per meter, `--all` for everything (what the scheduled job sends). |
+| `./journal-status.sh` | Managed gateway | Shows the agent's journal: how full it is, reports by state and meter, anything in progress or uncertain, and what is waiting for central. Read-only. `--show N`. |
+| `docker compose logs -f` | Any machine | Follows the logs of the role running here (central: console and HTTPS proxy; gateway: console and agent). |
+
+The scripts run inside the running Console container from this checkout, so `git pull` is enough to
+get a new version of them.
+
 ## Other Docker Commands
 
 - `sudo docker ps` - list running containers

@@ -341,3 +341,23 @@ case "$*" in *' ps -q console') echo container ;; *' console node -') cat >> "$D
     for(const bad of [['--show','x'],['--show'],['--nope']]){({r,calls}=run(...bad));expect(r.status).toBe(2);expect(calls).toBe('');}
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('journal-status.sh shows the journal with the limit the running agent uses', () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-journal-'));
+  try {
+    fs.copyFileSync('journal-status.sh',path.join(dir,'journal-status.sh'));
+    fs.mkdirSync(path.join(dir,'scripts'));fs.writeFileSync(path.join(dir,'scripts','journal-status.cjs'),'// journal script\n');
+    const log=path.join(dir,'calls');
+    fs.writeFileSync(path.join(dir,'docker'),`#!/bin/bash
+printf '%s\\n' "$*" >> "$DEPLOY_LOG"
+case "$*" in *' ps -q console') echo container ;; *' agent printenv AGENT_QUEUE_LIMIT') echo 10000 ;; *' console node -') cat >> "$DEPLOY_LOG" ;; esac
+`,{mode:0o755});
+    fs.writeFileSync(path.join(dir,'.env'),'CONSOLE_ROLE=gateway\nCOMPOSE_FILE=compose.gateway.yaml\nCOMPOSE_PROJECT_NAME=console\n');
+    const run=(...args:string[])=>{fs.writeFileSync(log,'');const r=spawnSync('bash',['journal-status.sh',...args],{cwd:dir,encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,DEPLOY_LOG:log}});return {r,calls:fs.readFileSync(log,'utf8')};};
+    let {r,calls}=run();expect(r.status).toBe(0);
+    expect(calls).toContain('compose -f compose.gateway.yaml --project-name console exec -T -e JOURNAL_SHOW=20 -e JOURNAL_LIMIT=10000 console node -');
+    expect(calls).toContain('// journal script');
+    ({calls}=run('--show','100'));expect(calls).toContain('JOURNAL_SHOW=100 -e JOURNAL_LIMIT=10000');
+    for(const bad of [['--show','x'],['--nope']]){({r,calls}=run(...bad));expect(r.status).toBe(2);expect(calls).toBe('');}
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
