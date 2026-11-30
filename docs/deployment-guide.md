@@ -190,6 +190,17 @@ a standalone Console:
 It prints, per meter, which nonces it sends, then the prover's answer. The lowest nonces go first because
 they are the ones the prover needs next.
 
+To see what is waiting for the prover without sending anything:
+
+```sh
+./prover-pending.sh            # per meter: confirmed nonce, pending count and range, first 10 readings
+./prover-pending.sh --show 50  # list the first 50 per meter
+./prover-pending.sh --show 0   # counts only
+```
+
+It also warns when the lowest pending nonce doesn't follow the confirmed one (a gap the prover must fill
+from elsewhere).
+
 Logs: `Sending N transactions to prover at …`, then `Prover response (text): …`.
 
 ## The Streamr app

@@ -321,3 +321,23 @@ case "$*" in *' ps -q console') [[ "$RUNNING" == true ]] && echo container ;; *'
     ({r,calls}=run('CONSOLE_ROLE=central\n',false));expect(r.status).toBe(1);expect(r.stderr).toContain("isn't running");expect(calls).not.toContain('exec -T');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('prover-pending.sh lists pending readings in the running Console, read-only', () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-pending-'));
+  try {
+    fs.copyFileSync('prover-pending.sh',path.join(dir,'prover-pending.sh'));
+    fs.mkdirSync(path.join(dir,'scripts'));fs.writeFileSync(path.join(dir,'scripts','prover-pending.cjs'),'// pending script\n');
+    const log=path.join(dir,'calls');
+    fs.writeFileSync(path.join(dir,'docker'),`#!/bin/bash
+printf '%s\\n' "$*" >> "$DEPLOY_LOG"
+case "$*" in *' ps -q console') echo container ;; *' console node -') cat >> "$DEPLOY_LOG" ;; esac
+`,{mode:0o755});
+    fs.writeFileSync(path.join(dir,'.env'),'CONSOLE_ROLE=central\nCOMPOSE_FILE=compose.central.yaml\n');
+    const run=(...args:string[])=>{fs.writeFileSync(log,'');const r=spawnSync('bash',['prover-pending.sh',...args],{cwd:dir,encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,DEPLOY_LOG:log}});return {r,calls:fs.readFileSync(log,'utf8')};};
+    let {r,calls}=run();expect(r.status).toBe(0);
+    expect(calls).toContain('compose -f compose.central.yaml exec -T -e PROVER_PENDING_SHOW=10 console node -');expect(calls).toContain('// pending script');
+    ({calls}=run('--show','0'));expect(calls).toContain('PROVER_PENDING_SHOW=0 console');
+    ({calls}=run('--show','all'));expect(calls).toContain('PROVER_PENDING_SHOW=1000000000 console');
+    for(const bad of [['--show','x'],['--show'],['--nope']]){({r,calls}=run(...bad));expect(r.status).toBe(2);expect(calls).toBe('');}
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
