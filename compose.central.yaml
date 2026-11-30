@@ -4,6 +4,10 @@ services:
     image: ${CONSOLE_IMAGE:-ghcr.io/fluxion9/console:main}
     network_mode: host
     restart: unless-stopped
+    # Docker keeps container logs forever by default; cap them (5 files of 10 MB per container).
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     env_file: [.env]
     environment:
       CONSOLE_ROLE: central
@@ -23,6 +27,10 @@ services:
     image: caddy:2-alpine
     network_mode: host
     restart: unless-stopped
+    # Docker keeps container logs forever by default; cap them (5 files of 10 MB per container).
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     environment:
       CENTRAL_DOMAIN: ${CENTRAL_DOMAIN:?Set a DNS name for central TLS}
       CONSOLE_PORT: ${PORT:-3000}

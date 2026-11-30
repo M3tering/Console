@@ -3,6 +3,10 @@ services:
     image: ${CONSOLE_IMAGE:-ghcr.io/m3tering/console:main}
     network_mode: host
     restart: unless-stopped
+    # Docker keeps container logs forever by default; cap them (5 files of 10 MB per container).
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     healthcheck:
       test: ["CMD", "node", "scripts/healthcheck.cjs"]
       interval: 5s

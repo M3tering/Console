@@ -158,7 +158,7 @@ export async function runAgent():Promise<()=>Promise<void>> {
       // Malformed packets are acknowledged; storage/identity failures retain the
       // broker delivery and stop the connection, rather than losing signed work.
       if(error instanceof SyntaxError){done();return;}
-      lastError='storage';logger.error('Agent journal refused a report; MQTT delivery retained.');mqtt.stream.destroy();done(new Error('Journal refused report.'));
+      lastError='storage';logger.error(`Agent journal refused a report (${errorText(error)}); MQTT delivery retained.`);mqtt.stream.destroy();done(new Error('Journal refused report.'));
     }
   };
   let draining:Promise<void>|undefined;
@@ -185,7 +185,23 @@ export async function runAgent():Promise<()=>Promise<void>> {
       try{await replication.flush('local');}catch{}try{await replication.flush('central');}catch{}await coordinator.drain();})()
       .catch(()=>{lastError='storage';}).finally(()=>{draining=undefined;});
   },5000);timer.unref();connectCentral();
-  const stop=async()=>{stopped=true;stopResolverWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
+  // Settled history is removed regularly (default after 24 hours), so the journal never fills up and
+  // stops the gateway. Settled reports are only needed briefly (to ignore a redelivered report);
+  // anything in progress, uncertain, unacknowledged or not yet handed over is always kept.
+  const retentionHours=Number(process.env.AGENT_JOURNAL_RETENTION_HOURS??24);
+  if(!Number.isFinite(retentionHours)||retentionHours<1)throw new Error('AGENT_JOURNAL_RETENTION_HOURS must be at least 1.');
+  const pruneJournal=()=>{
+    try{
+      // Near the limit (many meters, or central away for weeks): keep only the last hour, and let
+      // outcomes central hasn't acknowledged go too. Handovers central still needs are always kept.
+      const pressure=journal.size()>=config.queueLimit*0.9,hours=pressure?1:retentionHours;
+      const removed=journal.prune(hours*3600000,Date.now(),!pressure);
+      if(removed)logger[pressure?'warn':'info'](`Journal: removed ${removed} settled report(s) older than ${hours} hour(s)${pressure?' because it is near its limit':''}; ${journal.size()} kept (limit ${config.queueLimit}).`);
+    }catch(error){logger.warn(`Journal pruning failed (${errorText(error)}); it will be retried.`);}
+  };
+  pruneJournal();
+  const pruneTimer=setInterval(pruneJournal,60000);pruneTimer.unref();
+  const stop=async()=>{stopped=true;clearInterval(pruneTimer);stopResolverWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
   const stopResolverWatch=watchResolver(()=>{
     logger.error('This container has no DNS server (Docker copied the host\'s DNS settings before its network was up). Restarting so Docker provides fresh ones.');
     void stop().finally(()=>process.exit(1));

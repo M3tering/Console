@@ -41,7 +41,7 @@ export function roleConfig(env: NodeJS.ProcessEnv = process.env): RoleConfig {
   const role = env.CONSOLE_ROLE ?? 'standalone';
   if (role !== 'standalone' && role !== 'central' && role !== 'gateway') throw new Error('CONSOLE_ROLE must be standalone, central or gateway.');
   // Opt-in settings cannot break an unchanged standalone installation.
-  if (role === 'standalone') return { role, development: false, decisionTimeoutMs: 8000, recoveryHealthyMs: 15000, queueLimit: 10000, trustedProxies: [] };
+  if (role === 'standalone') return { role, development: false, decisionTimeoutMs: 8000, recoveryHealthyMs: 15000, queueLimit: 50000, trustedProxies: [] };
   const development = env.CENTRAL_ALLOW_INSECURE_DEVELOPMENT === 'true';
   if (env.CENTRAL_ALLOW_INSECURE_DEVELOPMENT !== undefined && !['true', 'false'].includes(env.CENTRAL_ALLOW_INSECURE_DEVELOPMENT)) {
     throw new Error('CENTRAL_ALLOW_INSECURE_DEVELOPMENT must be true or false.');
@@ -61,7 +61,7 @@ export function roleConfig(env: NodeJS.ProcessEnv = process.env): RoleConfig {
     fallbackSecretPath: filePath(env, 'FALLBACK_SECRET_PATH'),
     decisionTimeoutMs: integer(env, 'CENTRAL_DECISION_TIMEOUT_MS', 8000, 100, 120000),
     recoveryHealthyMs: integer(env, 'CENTRAL_RECOVERY_HEALTHY_MS', 15000, 100, 300000),
-    queueLimit: integer(env, 'AGENT_QUEUE_LIMIT', 10000, 1, 1000000) };
+    queueLimit: integer(env, 'AGENT_QUEUE_LIMIT', 50000, 1, 1000000) };
 }
 
 export function requireAgentConfig(env: NodeJS.ProcessEnv = process.env): RoleConfig & { centralUrl: string; credentialPath: string; fallbackSecretPath: string } {
