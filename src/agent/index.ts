@@ -17,6 +17,7 @@ import { applicationId } from '../lib/chirpstack-config';
 import { managedQueue } from '../services/grpc';
 import { createLogger } from '../utils/logger';
 import { watchResolver } from '../utils/dns-watch';
+import { watchLink } from './liveness';
 import { describeReport, describeReply, errorText } from '../utils/report-log';
 import type { ChirpstackQueue } from '../central/coordinator';
 import { RateLimit } from '../central/auth';
@@ -83,6 +84,9 @@ export async function runAgent():Promise<()=>Promise<void>> {
     historyAvailable=false;
     const ws=socket=new WebSocket(new URL('/agent',config.centralUrl),{headers:{Authorization:`Bearer ${currentCredential}`},maxPayload:MAX_MESSAGE_BYTES,
       perMessageDeflate:false,handshakeTimeout:8000,followRedirects:false});
+    // Hearing nothing from central (it pings every 30 s) means the connection died without a close.
+    const silentMs=Number(process.env.AGENT_CENTRAL_SILENCE_MS)||75000;
+    watchLink(ws,silent=>{lastError='central';logger.warn(`No word from central for ${Math.round(silent/1000)} s; the connection is dead. Reconnecting.`);},silentMs);
     const inputLimit=new RateLimit(512,1000,1);
     ws.on('upgrade',response=>{historyAvailable=response.headers['x-console-history']==='1';});
     const tunnels=new TunnelMux(ws,request=>gatewayTarget(request));
