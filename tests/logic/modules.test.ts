@@ -44,3 +44,18 @@ test('external modules install and rebuild at the exact runtime location without
     expect(run).toHaveBeenCalledWith('git', ['checkout', '--detach', 'FETCH_HEAD'], expect.anything());
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('all eight transport combinations preserve unrelated extensions and gate the manual Streamr publisher', () => {
+  const env = { WAKU_REST_URL: 'http://waku-edge:8645', BACKEND_MODULES: 'core/is_on,core/prover,core/streamr,core/waku', UI_MODULES: 'gossip:core/streamr/ui' };
+  const enabled = getModuleConfiguration(env);
+  expect(enabled.modules).toEqual(['core/is_on', 'core/prover', 'core/streamr', 'core/waku']);
+  for (const https of [true, false]) for (const streamr of [true, false]) for (const waku of [true, false]) {
+    const config = getModuleConfiguration({ ...env, ACTION_HTTPS_ENABLED: String(https),
+      ACTION_STREAMR_ENABLED: String(streamr), ACTION_WAKU_ENABLED: String(waku) });
+    expect(config.modules).toEqual(['core/is_on', https && 'core/prover', streamr && 'core/streamr', waku && 'core/waku'].filter(Boolean));
+    expect(Boolean(config.uiModules.gossip)).toBe(streamr);
+  }
+  expect(getModuleConfiguration({ BACKEND_MODULES: 'core/waku' }).modules).toEqual([]);
+  expect(getModuleConfiguration({ BACKEND_MODULES: 'core/prover/index', ACTION_HTTPS_ENABLED: 'false' }).modules).toEqual([]);
+  expect(() => getModuleConfiguration({ ...env, ACTION_HTTPS_ENABLED: 'flase' })).toThrow('ACTION_HTTPS_ENABLED');
+});

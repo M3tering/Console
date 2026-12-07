@@ -757,6 +757,16 @@ commands and an external monitoring tool for telemetry history/charts.
 
 ## Delivering signed actions to independent provers
 
+Set each action path independently in the node's `.env` and recreate the service after editing it. Each switch defaults to `true` when omitted. Set it to `false` to keep the destination or credentials saved while turning that path off.
+
+```dotenv
+ACTION_HTTPS_ENABLED=true
+ACTION_STREAMR_ENABLED=true
+ACTION_WAKU_ENABLED=false
+```
+
+On Console these switches control outbound publication, including immediate sends, scheduled retries, gateway fallback, and manual publication. Enable the corresponding backend modules (`core/prover`, `core/streamr`, `core/waku`) and configure their destinations (`PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID`, `WAKU_REST_URL`). Disabling Streamr also hides its built-in Publish Now panel. All three switches may be false while the Console still processes meter uplinks.
+
 Console retains the complete firmware report. The Streamr and preferred prover HTTPS transports both send the original `{m3ter_id, message}` records. A prover authenticates the first 72 bytes. Every enabled action transport starts independently for a new reading. Set `ACTION_REBROADCAST_CRON` to schedule them together for pending readings, including gateway retries during a central outage. With that variable unset, existing per-transport schedules still apply. Central and standalone scan each meter against its finalized Rollup nonce. Failed chain reads defer that meter. Network batches contain at most 100 records from one meter in nonce order. Transport acknowledgments never authorize pruning.
 
 Managed gateways continue to let the agent choose one billing owner and enqueue each downlink. The gateway Console publishes locally decided readings during fallback. On the fallback rebroadcast schedule the agent asks the loopback Console to resend pending history while central is unavailable. The scan is read-only. Gateway pruning independently requires a finalized nonce and an exact receipt from central. Each gateway that publishes to a restricted Streamr stream needs its own publish permission. The Streamr panel's manual bulk publish stays a central or standalone operation.

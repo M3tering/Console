@@ -4,6 +4,8 @@
 const role = process.env.CONSOLE_ROLE || 'standalone';
 const url = process.env.PREFERRED_PROVER_NODE;
 if (role === 'gateway') { console.log('This is a managed gateway: central sends batches to the prover. Run this on central.'); process.exit(2); }
+const { actionTransportEnabled } = require('/opt/app/dist/lib/modules');
+if (!actionTransportEnabled('https')) { console.log('HTTPS action publishing is disabled.'); process.exit(2); }
 if (!url) { console.log('PREFERRED_PROVER_NODE is not set in .env, so there is no prover to send to.'); process.exit(2); }
 require('/opt/app/dist/store/sqlite').default();
 if (role === 'central') require('/opt/app/dist/central/distribution').configurePublications('.data/central.db');

@@ -268,11 +268,13 @@ export function verifyPayloadSignature(transaction: Buffer, rawPubKey: Buffer): 
 
 export async function republishGatewayActions() {
   if (process.env.CONSOLE_ROLE !== 'gateway') return;
+  const allowed = new Set(['core/prover', 'core/streamr', 'core/waku']);
+  const publishers = extensions.filter((ext, i) => ext.publishActions && allowed.has(defaultConfigurations.modules[i]));
+  if (!publishers.length) return;
   const { getPendingGatewayActions } = await import('./sync');
   const records = await getPendingGatewayActions();
   if (!records.length) return;
-  const allowed = new Set(['core/prover', 'core/streamr', 'core/waku']);
-  const sends = extensions.map((ext, i) => allowed.has(defaultConfigurations.modules[i]) ? ext.publishActions?.(records) : undefined);
+  const sends = publishers.map(ext => ext.publishActions!(records));
   const results = await Promise.allSettled(sends);
   if (results.some(r => r.status === 'rejected')) throw new Error('Some gateway transports could not publish');
 }
