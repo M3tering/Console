@@ -1,3 +1,4 @@
+import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
 import { publishStream } from "./transport";
 import { managedRole, publishManaged } from '../../../central/distribution';
@@ -24,7 +25,7 @@ function escapeHtml(value: string): string {
  * a panel showing stream configuration and a manual publish action
  */
 export default class implements UIHooks {
-  private streamIds: string[] = process.env.STREAMR_STREAM_ID ? process.env.STREAMR_STREAM_ID.split(",") : [];
+  private streamIds = streamrStreamIds();
   private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || "0 * * * *";
 
   getAppIcon(): UIAppIcon {

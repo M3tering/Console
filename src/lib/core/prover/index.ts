@@ -7,7 +7,7 @@ import type { BatchTransactionPayload, DecodedPayload, Hooks, TransactionRecord 
 import { createLogger } from '../../../utils/logger';
 import { publishManaged } from '../../../central/distribution';
 
-const PREFERRED_PROVER_NODE = process.env.PREFERRED_PROVER_NODE;
+const PREFERRED_PROVER_NODE = process.env.PREFERRED_PROVER_NODE?.trim();
 const logger = createLogger('[prover-job]');
 
 export default class implements Hooks {

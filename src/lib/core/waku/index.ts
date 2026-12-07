@@ -6,7 +6,7 @@ import { getTransactionByNonce } from '../../../store/sqlite';
 import type { DecodedPayload, Hooks, TransactionRecord } from '../../../types';
 
 export default class implements Hooks {
-  private url = process.env.WAKU_REST_URL;
+  private url = process.env.WAKU_REST_URL?.trim();
   private topic = process.env.WAKU_CONTENT_TOPIC || '/m3tering/1/actions/raw';
 
   async onAfterInit() {

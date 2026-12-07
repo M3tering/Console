@@ -1,3 +1,4 @@
+import { streamrStreamIds } from '../../modules';
 import cron from 'node-cron';
 import { getSyncedPendingTransactions } from '../../sync';
 import { getTransactionByNonce } from '../../../store/sqlite';
@@ -6,7 +7,7 @@ import { publishStream } from './transport';
 import { recordPublish } from './state';
 
 export default class implements Hooks {
-  private streamIds = (process.env.STREAMR_STREAM_ID || '').split(',').map(id => id.trim()).filter(Boolean);
+  private streamIds = streamrStreamIds();
 
   async onAfterInit() {
     if (process.env.CONSOLE_ROLE === 'gateway' || !this.streamIds.length) return;

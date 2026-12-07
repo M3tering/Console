@@ -1,15 +1,5 @@
 import path from 'path';
 
-export type ActionTransport = 'https' | 'streamr' | 'waku';
-
-export function actionTransportEnabled(transport: ActionTransport, env: NodeJS.ProcessEnv = process.env): boolean {
-  const name = `ACTION_${transport.toUpperCase()}_ENABLED`;
-  const value = env[name]?.trim().toLowerCase();
-  if (!value || value === 'true') return true;
-  if (value === 'false') return false;
-  throw new Error(`${name} must be true or false`);
-}
-
 export interface ModuleReference {
   reference: string;
   builtIn: boolean;
@@ -27,14 +17,18 @@ export function parseModuleReference(input: string): ModuleReference {
   return { reference, builtIn: false, repository: `${match[1]}/${match[2]}`, ref: match[3] };
 }
 
+export function streamrStreamIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.STREAMR_STREAM_ID || '').split(',').map(id => id.trim()).filter(Boolean);
+}
+
 export function getModuleConfiguration(env: NodeJS.ProcessEnv = process.env) {
   const disabled = new Set<string>();
-  if (!actionTransportEnabled('https', env)) disabled.add('core/prover');
-  if (!actionTransportEnabled('streamr', env)) {
+  if (!env.PREFERRED_PROVER_NODE?.trim()) disabled.add('core/prover');
+  if (!streamrStreamIds(env).length) {
     disabled.add('core/streamr');
     disabled.add('core/streamr/ui');
   }
-  if (!actionTransportEnabled('waku', env) || !env.WAKU_REST_URL) disabled.add('core/waku');
+  if (!env.WAKU_REST_URL?.trim()) disabled.add('core/waku');
   const enabledReference = (reference: string) => !disabled.has(reference.replace(/\/index$/, ''));
   const modules = (env.BACKEND_MODULES || '').split(',').map(value => value.trim()).filter(value => value && enabledReference(value));
   const uiModules: Record<string, string> = Object.create(null);

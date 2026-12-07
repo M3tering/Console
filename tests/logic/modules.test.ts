@@ -6,7 +6,7 @@ import { getModuleConfiguration, parseModuleReference, resolveModulePath } from 
 const { installModules } = require('../../scripts/install-modules.cjs');
 
 test('runtime and installer share owner/repo paths, UI references, and pinned refs', () => {
-  const config = getModuleConfiguration({ BACKEND_MODULES: ' core/is_on, alice/extension#v1 ', UI_MODULES: 'custom:alice/extension#v1, streamr:core/streamr/ui' });
+  const config = getModuleConfiguration({ STREAMR_STREAM_ID: 'meter-stream', BACKEND_MODULES: ' core/is_on, alice/extension#v1 ', UI_MODULES: 'custom:alice/extension#v1, streamr:core/streamr/ui' });
   expect(config.external).toEqual([{ reference: 'alice/extension#v1', builtIn: false, repository: 'alice/extension', ref: 'v1' }]);
   expect(resolveModulePath('/app/dist/lib', config.modules[1])).toBe('/app/dist/extensions/alice/extension');
   expect(resolveModulePath('/app/dist/lib', config.uiModules.streamr)).toBe('/app/dist/lib/core/streamr/ui');
@@ -45,17 +45,14 @@ test('external modules install and rebuild at the exact runtime location without
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('all eight transport combinations preserve unrelated extensions and gate the manual Streamr publisher', () => {
-  const env = { WAKU_REST_URL: 'http://waku-edge:8645', BACKEND_MODULES: 'core/is_on,core/prover,core/streamr,core/waku', UI_MODULES: 'gossip:core/streamr/ui' };
-  const enabled = getModuleConfiguration(env);
-  expect(enabled.modules).toEqual(['core/is_on', 'core/prover', 'core/streamr', 'core/waku']);
-  for (const https of [true, false]) for (const streamr of [true, false]) for (const waku of [true, false]) {
-    const config = getModuleConfiguration({ ...env, ACTION_HTTPS_ENABLED: String(https),
-      ACTION_STREAMR_ENABLED: String(streamr), ACTION_WAKU_ENABLED: String(waku) });
-    expect(config.modules).toEqual(['core/is_on', https && 'core/prover', streamr && 'core/streamr', waku && 'core/waku'].filter(Boolean));
-    expect(Boolean(config.uiModules.gossip)).toBe(streamr);
+test('only configured destinations register action publishers and the manual Streamr publisher', () => {
+  const env = { BACKEND_MODULES: 'core/is_on,core/prover,core/streamr,core/waku', UI_MODULES: 'gossip:core/streamr/ui' };
+  expect(getModuleConfiguration(env).modules).toEqual(['core/is_on']);
+  for (const url of ['', 'https://prover']) for (const stream of ['', 'test']) for (const edge of ['', 'http://edge']) {
+    const config = getModuleConfiguration({ ...env, PREFERRED_PROVER_NODE: url, STREAMR_STREAM_ID: stream, WAKU_REST_URL: edge });
+    expect(config.modules).toEqual(['core/is_on', url && 'core/prover', stream && 'core/streamr', edge && 'core/waku'].filter(Boolean));
+    expect(Boolean(config.uiModules.gossip)).toBe(Boolean(stream));
   }
-  expect(getModuleConfiguration({ BACKEND_MODULES: 'core/waku' }).modules).toEqual([]);
-  expect(getModuleConfiguration({ BACKEND_MODULES: 'core/prover/index', ACTION_HTTPS_ENABLED: 'false' }).modules).toEqual([]);
-  expect(() => getModuleConfiguration({ ...env, ACTION_HTTPS_ENABLED: 'flase' })).toThrow('ACTION_HTTPS_ENABLED');
+  expect(getModuleConfiguration({ ...env, STREAMR_STREAM_ID: ' , ', WAKU_REST_URL: ' ' }).modules).toEqual(['core/is_on']);
+  expect(getModuleConfiguration({ BACKEND_MODULES: 'core/prover/index', PREFERRED_PROVER_NODE: ' ' }).modules).toEqual([]);
 });
