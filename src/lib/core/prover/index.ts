@@ -1,16 +1,17 @@
+import { actionBatches } from '../../action-batches';
 import cron from 'node-cron';
 import { getSyncedPendingTransactions } from '../../sync';
-import { buildBatchPayload, retry } from '../../utils';
-import { getAllTransactionRecords, getTransactionByNonce } from '../../../store/sqlite';
+import { retry } from '../../utils';
+import { getTransactionByNonce } from '../../../store/sqlite';
 import type { BatchTransactionPayload, DecodedPayload, Hooks, TransactionRecord } from '../../../types';
 import { createLogger } from '../../../utils/logger';
-import { managedRole, publishManaged } from '../../../central/distribution';
+import { publishManaged } from '../../../central/distribution';
 
 const PREFERRED_PROVER_NODE = process.env.PREFERRED_PROVER_NODE;
 const logger = createLogger('[prover-job]');
 
 export default class implements Hooks {
-  private proverSchedule: string = process.env.PROVER_CRONSCHEDULE || '0 0 * * *'; // default to every 24 hours
+  private proverSchedule: string = process.env.ACTION_REBROADCAST_CRON || process.env.PROVER_CRONSCHEDULE || '0 0 * * *'; // default to every 24 hours
 
   async onAfterInit() {
     if (process.env.CONSOLE_ROLE === 'gateway') return;
@@ -76,6 +77,7 @@ export default class implements Hooks {
       logger.info(`Prover response (text): ${await response?.text()}`);
     } catch (error) {
       logger.error(`Error sending pending transactions to prover: ${error}`);
+      throw error;
     }
   }
 
@@ -90,9 +92,11 @@ export default class implements Hooks {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(transactionData),
+        signal: AbortSignal.timeout(20000),
       });
 
       if (!response.ok) {
+        await response.body?.cancel();
         throw new Error(`Prover responded with status: ${response.status}`);
       }
 
@@ -107,17 +111,21 @@ export default class implements Hooks {
     return PREFERRED_PROVER_NODE || null;
   }
 
-  async sendPendingTransactionsToProver(proverURL: string, pendingTransactions: TransactionRecord[]) {
-    // Resent on every run until the chain confirms the nonces (no "already sent" record). On a managed
-    // gateway, publishManaged only lets prover sends through; elsewhere it sends straight away.
-    if (managedRole()) return publishManaged(`prover:${proverURL}`, pendingTransactions, records => {
-      logger.info('Sending', records.length, 'transactions to prover at', proverURL);
-      return retry(async () => this.sendTransactionsToProver(proverURL, buildBatchPayload(records)));
+  async publishActions(records: TransactionRecord[]) {
+    if (PREFERRED_PROVER_NODE) {
+      const response = await this.sendPendingTransactionsToProver(PREFERRED_PROVER_NODE, records);
+      await response?.body?.cancel();
+    }
+  }
+
+  async sendPendingTransactionsToProver(proverURL: string, records: TransactionRecord[]) {
+    return publishManaged(`prover:${proverURL}`, records, async pending => {
+      let last: Response | null = null;
+      for (const batch of actionBatches(pending)) {
+        if (last) await last.body?.cancel();
+        last = await retry(() => this.sendTransactionsToProver(proverURL, batch));
+      }
+      return last;
     });
-    logger.info('[info] Sending', pendingTransactions.length, 'transactions to prover at', proverURL);
-
-    const requestPayload = buildBatchPayload(pendingTransactions);
-
-    return retry(async () => this.sendTransactionsToProver(proverURL, requestPayload));
   }
 }

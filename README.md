@@ -465,7 +465,8 @@ Response: { success: boolean, message?: string, data?: any }
 |--------|-------------|
 | `core/arweave` | Uploads transaction data to Arweave permanent storage |
 | `core/prover` | Sends batched transactions to the prover node |
-| `core/streamr` | Publishes transactions to Streamr streams on a cron schedule |
+| `core/streamr` | Sends new signed readings and periodically republishes pending readings to configured streams |
+| `core/waku` | Optional Waku Light Push publication through a local Logos Delivery Edge client |
 | `core/is_on` | Computes device on/off state based on balance |
 
 ## UI Modules
@@ -753,3 +754,21 @@ This remains a test branch until the documented release gates are satisfied. No
 real gateway or blockchain has been used to validate these changes. M3ter Manager
 is removed in every role; use ChirpStack's own device queue for technician
 commands and an external monitoring tool for telemetry history/charts.
+
+## Delivering signed actions to independent provers
+
+Console retains the complete firmware report. The Streamr and preferred prover HTTPS transports both send the original `{m3ter_id, message}` records. A prover authenticates the first 72 bytes. Every enabled action transport starts independently for a new reading. Set `ACTION_REBROADCAST_CRON` to schedule them together for pending readings, including gateway retries during a central outage. With that variable unset, existing per-transport schedules still apply. Central and standalone scan each meter against its finalized Rollup nonce. Failed chain reads defer that meter. Network batches contain at most 100 records from one meter in nonce order. Transport acknowledgments never authorize pruning.
+
+Managed gateways continue to let the agent choose one billing owner and enqueue each downlink. The gateway Console publishes locally decided readings during fallback. On the fallback rebroadcast schedule the agent asks the loopback Console to resend pending history while central is unavailable. The scan is read-only. Gateway pruning independently requires a finalized nonce and an exact receipt from central. Each gateway that publishes to a restricted Streamr stream needs its own publish permission. The Streamr panel's manual bulk publish stays a central or standalone operation.
+
+### Optional Waku client
+
+Run a dedicated *light client per operator* with a private REST listener. Logos Delivery v0.41.1 supports this command (adjust ports to suit your host):
+
+```sh
+logosdeliverynode --entry-layer=messaging --mode=Edge --preset=twn --reliability=false --rest=true --rest-address=127.0.0.1 --rest-port=8645
+```
+
+Add `core/waku` to `BACKEND_MODULES` and set `WAKU_REST_URL` to the client address reachable from the Console container. Use the same `WAKU_CONTENT_TOPIC` on publishers and provers. The default is `/m3tering/1/actions/raw`. Use a separate topic for another deployment. One message contains an eight-byte unsigned big-endian meter ID followed by 1 through 100 original 72-byte signed actions. The publisher marks it ephemeral. Polling the local send status confirms peer handoff, while the Rollup nonce governs retention. Inspect the client's `/health` for a ready Lightpush Client. Public service availability varies. Operators can configure independently operated entry peers. [Logos Delivery release](https://github.com/logos-messaging/logos-delivery/releases/tag/v0.41.1)
+
+When central already has a working host-level TLS proxy, set `CENTRAL_EXTERNAL_TLS=true` before using the installer so that Compose leaves port 443 to that proxy.

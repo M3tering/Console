@@ -9,7 +9,7 @@ export async function pruneConfirmedGatewayHistory(target: string): Promise<numb
   let removed = 0;
   for (const meter of getAllMeterRecords()) {
     try {
-      const confirmed = await meterLatestNonceContractCall(meter.tokenId);
+      const confirmed = await meterLatestNonceContractCall(meter.tokenId, 'finalized');
       removed += pruneGatewayHistory(target, meter.tokenId, confirmed);
     } catch {
       // A failed chain read is never evidence that a local record may be deleted.
