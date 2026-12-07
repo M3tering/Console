@@ -776,9 +776,9 @@ Managed gateways continue to let the agent choose one billing owner and enqueue 
 Run a dedicated *light client per operator* with a private REST listener. Logos Delivery v0.41.1 supports this command (adjust ports to suit your host):
 
 ```sh
-logosdeliverynode --entry-layer=messaging --mode=Edge --preset=twn --reliability=false --rest=true --rest-address=127.0.0.1 --rest-port=8645
+logosdeliverynode --entry-layer=messaging --mode=Edge --preset=logos.test --reliability=false --rest=true --rest-address=127.0.0.1 --rest-port=8645
 ```
 
-Add `core/waku` to `BACKEND_MODULES` and set `WAKU_REST_URL` to the client address reachable from the Console container. Use the same `WAKU_CONTENT_TOPIC` on publishers and provers. The default is `/m3tering/1/actions/raw`. Use a separate topic for another deployment. One message contains an eight-byte unsigned big-endian meter ID followed by 1 through 100 original 72-byte signed actions. The publisher marks it ephemeral. Polling the local send status confirms peer handoff, while the Rollup nonce governs retention. Inspect the client's `/health` for a ready Lightpush Client. Public service availability varies. Operators can configure independently operated entry peers. [Logos Delivery release](https://github.com/logos-messaging/logos-delivery/releases/tag/v0.41.1)
+Add `core/waku` to `BACKEND_MODULES` and set `WAKU_REST_URL` to the client address reachable from the Console container. The Sepolia deployment uses the public `logos.test` network. Select the same network preset and `WAKU_CONTENT_TOPIC` on publishers and provers. The default is `/m3tering/1/actions/raw`. Use a separate topic for another deployment. One message contains an eight-byte unsigned big-endian meter ID followed by 1 through 100 original 72-byte signed actions. The publisher marks it ephemeral. Polling the local send status confirms peer handoff, while the Rollup nonce governs retention. Inspect the client's `/health` for a ready Lightpush Client. Public service availability varies. Operators can configure independently operated entry peers. [Logos Delivery release](https://github.com/logos-messaging/logos-delivery/releases/tag/v0.41.1)
 
 When central already has a working host-level TLS proxy, set `CENTRAL_EXTERNAL_TLS=true` before using the installer so that Compose leaves port 443 to that proxy.
