@@ -10,7 +10,7 @@ import { hashPassword, readOwnerSecret } from './secrets';
 import type { DurableProcessor } from './processor';
 import { fallbackServer } from './local-channel';
 import { configurePublications } from './distribution';
-import { distributeManaged } from '../lib/utils';
+import { distributeManaged, republishGatewayActions } from '../lib/utils';
 
 
 export const config=roleConfig();
@@ -66,7 +66,7 @@ export async function initializeManagedRole():Promise<http.Server|undefined> {
       if(action==='history-ack'&&snapshot){store.acknowledgeGatewayHistory(historyTarget(),snapshot);return null;}
       throw new Error('Gateway history only supports export and acknowledgment.');
     };
-    const server=fallbackServer(processor,secret,getGateway);
+    const server=fallbackServer(processor,secret,getGateway,republishGatewayActions);
     const port=gatewayFallbackPort();
     if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('GATEWAY_FALLBACK_PORT must be 1024–65535.');
     await new Promise<void>((resolve,reject)=>{

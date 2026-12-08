@@ -2,7 +2,7 @@
 // PROVER_BATCH_LIMIT nonces (default 100; 0 = all), the ones the prover needs next.
 // Run through ./prover-batch.sh, inside the Console container.
 const role = process.env.CONSOLE_ROLE || 'standalone';
-const url = process.env.PREFERRED_PROVER_NODE;
+const url = process.env.PREFERRED_PROVER_NODE?.trim();
 if (role === 'gateway') { console.log('This is a managed gateway: central sends batches to the prover. Run this on central.'); process.exit(2); }
 if (!url) { console.log('PREFERRED_PROVER_NODE is not set in .env, so there is no prover to send to.'); process.exit(2); }
 require('/opt/app/dist/store/sqlite').default();

@@ -9,13 +9,23 @@ import { eventIdentity } from './operations';
 import { randomUUID } from 'crypto';
 import { RateLimit } from './auth';
 
-export function fallbackServer(processor:Decider,secret:string,gateway:string|(()=>string)):http.Server {
+export function fallbackServer(processor:Decider,secret:string,gateway:string|(()=>string), rebroadcast?:()=>Promise<void>):http.Server {
   const app=express();const secretHash=hashSecret(secret);const limiter=new RateLimit(600,60000,1);
   app.use((req,res,next)=>{
     if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')){res.sendStatus(403);return;}
     const bearer=req.headers.authorization?.match(/^Bearer ([^\s]+)$/)?.[1];
     if(!bearer||!equalSecretHash(bearer,secretHash)){res.sendStatus(401);return;}
     if(!limiter.allow('fallback')){res.sendStatus(429);return;}next();
+  });
+  let publishing = false;
+  app.post('/rebroadcast', (_req, res) => {
+    if (!rebroadcast) { res.sendStatus(404); return; }
+    if (!publishing) {
+      publishing = true;
+      void rebroadcast().catch(() => console.warn('Gateway rebroadcast deferred until the next round'))
+        .finally(() => { publishing = false; });
+    }
+    res.sendStatus(202);
   });
   app.post('/operation',express.raw({type:'application/json',limit:MAX_MESSAGE_BYTES}),async(req,res)=>{
     try {
@@ -28,6 +38,13 @@ export function fallbackServer(processor:Decider,secret:string,gateway:string|((
 export class LocalDecider implements Decider {
   constructor(private port:number,private secret:string,private timeoutMs=8000){
     if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('Invalid fallback port.');
+  }
+  async rebroadcast():Promise<void> {
+    const response = await fetch(`http://127.0.0.1:${this.port}/rebroadcast`, {
+      method:'POST', redirect:'error', signal:AbortSignal.timeout(this.timeoutMs),
+      headers:{Authorization:`Bearer ${this.secret}`}
+    });
+    if (response.status !== 202) throw new Error('Gateway rebroadcast unavailable');
   }
   offer(_gateway:string,event:UplinkEvent):Promise<void>{return this.call('offer',eventIdentity(event),event).then(()=>{});}
   commit(_gateway:string,id:string):Promise<Outcome>{return this.call('commit',id).then(result=>{if(!result.outcome)throw new Error('No local outcome.');return result.outcome;});}

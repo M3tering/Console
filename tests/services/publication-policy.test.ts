@@ -19,15 +19,17 @@ test('central resends to the prover and Streamr every run, but uploads to Arweav
   expect(send).toHaveBeenCalledTimes(7);
 });
 
-test('a managed gateway sends only to the prover (including through the module hook), without keeping a record', async () => {
+test('a managed gateway can gossip fallback readings and send HTTPS while paid archival stays central', async () => {
   process.env.CONSOLE_ROLE = 'gateway';
   const send = jest.fn(async () => 'sent');
   expect(await publishManaged('hook:core/prover', [record(1)], send)).toBe('sent');
   expect(await publishManaged('hook:core/prover', [record(1)], send)).toBe('sent');
   expect(await publishManaged('prover:https://prover.example', [record(1)], send)).toBe('sent');
-  for (const destination of ['arweave', 'hook:core/arweave', 'streamr:stream/a', 'hook:core/streamr'])
+  for (const destination of ['streamr:stream/a', 'hook:core/streamr', 'waku:actions', 'hook:core/waku'])
+    expect(await publishManaged(destination, [record(1)], send)).toBe('sent');
+  for (const destination of ['arweave', 'hook:core/arweave', 'hook:unknown'])
     expect(await publishManaged(destination, [record(1)], send)).toBeNull();
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(send).toHaveBeenCalledTimes(7);
 });
 
 test('standalone always sends', async () => {

@@ -113,7 +113,7 @@ export async function pruneAndSyncOnchain(meterIdentifier: number | string): Pro
   }
 
   // Check the latest nonce on the blockchain
-  const onchainNonce = await meterLatestNonceContractCall(meter.tokenId);
+  const onchainNonce = await meterLatestNonceContractCall(meter.tokenId, 'finalized');
   const latestNonce = meter.latestNonce;
 
   if (onchainNonce > latestNonce) {
@@ -204,10 +204,17 @@ export async function getOwedFromPriceContext(tokenId: number): Promise<bigint> 
 }
 
 /** Only publish records for meters whose chain synchronization succeeded. */
-export async function getSyncedPendingTransactions() {
+// Gateway retention also requires an exact central receipt. A gossip scan may only read.
+export function getPendingGatewayActions() {
+  return pendingTransactions(true);
+}
+export function getSyncedPendingTransactions() {
+  return pendingTransactions(false);
+}
+async function pendingTransactions(readOnly: boolean) {
   const synced = new Map<number, number>();
   for (const meter of getAllMeterRecords()) {
-    try { const nonce = await pruneAndSyncOnchain(meter.publicKey); synced.set(meter.tokenId, nonce); }
+    try { const nonce = readOnly ? await meterLatestNonceContractCall(meter.tokenId, 'finalized') : await pruneAndSyncOnchain(meter.publicKey); synced.set(meter.tokenId, nonce); }
     catch (error) { logger.error(`Could not synchronize meter ${meter.tokenId}:`, error); }
   }
   return getAllTransactionRecords().filter(record => synced.has(record.identifier) && record.nonce > synced.get(record.identifier)!);

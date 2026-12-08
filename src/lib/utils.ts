@@ -48,10 +48,16 @@ export async function runHook<K extends keyof Hooks>(hook: K, ...args: Parameter
   let result: ReturnType<NonNullable<Hooks[K]>> | boolean = true;
 
   const errors: unknown[] = [];
-  for (const ext of extensions) {
+  const deliveries: Promise<unknown>[] = [];
+  const ordered = hook === 'onTransactionDistribution' ? [...extensions.filter(ext => ext.publishActions), ...extensions.filter(ext => !ext.publishActions)] : extensions;
+  for (const ext of ordered) {
     const fn = ext[hook];
     let functionReturn;
     try {
+      if (hook === 'onTransactionDistribution' && fn && ext.publishActions) {
+        deliveries.push(Promise.resolve((fn as any).call(ext, ...args)).catch(error => errors.push(error)));
+        continue;
+      }
       if (fn) functionReturn = await (fn as any).call(ext, ...args);
     } catch (error) {
       errors.push(error);
@@ -63,6 +69,7 @@ export async function runHook<K extends keyof Hooks>(hook: K, ...args: Parameter
     }
   }
 
+  await Promise.all(deliveries);
   if (errors.length) throw new Error(`${errors.length} extension(s) failed in ${hook}`);
   return result;
 }
@@ -76,18 +83,22 @@ export async function notifyHook<K extends keyof Hooks>(hook: K, ...args: Parame
 /** Managed roles publish centrally with a durable claim per extension and nonce.
  * Built-in cron/UI publishers additionally share destination-level claims. */
 export async function distributeManaged(records: TransactionRecord[]): Promise<void> {
-  // Gateways run this only for their own fallback decisions; publishManaged lets just the prover through.
-  if (process.env.CONSOLE_ROLE !== 'central' && process.env.CONSOLE_ROLE !== 'gateway') return;
-  for (const [index, extension] of extensions.entries()) {
+  if (!['central', 'gateway'].includes(process.env.CONSOLE_ROLE || '')) return;
+  async function deliver(extension: Hooks, index: number) {
     const publish = extension.onTransactionDistribution;
-    if (!publish) continue;
+    if (!publish) return;
     for (const record of records) {
       try {
         await publishManaged(`hook:${defaultConfigurations.modules[index]}`, [record], async () =>
           publish.call(extension, record.identifier, decodePayload(Buffer.from(record.raw, 'hex')), records));
-      } catch { logger.error('Managed distribution remains uncertain; automatic resubmission is blocked.'); }
+      } catch { logger.error('Managed publication failed; check the destination and pending readings.'); }
     }
   }
+  const immediate = extensions.map((extension, index) => extension.publishActions ? deliver(extension, index) : undefined);
+  for (const [index, extension] of extensions.entries()) {
+    if (!extension.publishActions) await deliver(extension, index);
+  }
+  await Promise.all(immediate);
 }
 
 /**
@@ -253,4 +264,17 @@ export function verifyPayloadSignature(transaction: Buffer, rawPubKey: Buffer): 
     logger.error("Error verifying signature:", error);
     return false;
   }
+}
+
+export async function republishGatewayActions() {
+  if (process.env.CONSOLE_ROLE !== 'gateway') return;
+  const allowed = new Set(['core/prover', 'core/streamr', 'core/waku']);
+  const publishers = extensions.filter((ext, i) => ext.publishActions && allowed.has(defaultConfigurations.modules[i]));
+  if (!publishers.length) return;
+  const { getPendingGatewayActions } = await import('./sync');
+  const records = await getPendingGatewayActions();
+  if (!records.length) return;
+  const sends = publishers.map(ext => ext.publishActions!(records));
+  const results = await Promise.allSettled(sends);
+  if (results.some(r => r.status === 'rejected')) throw new Error('Some gateway transports could not publish');
 }

@@ -116,3 +116,26 @@ test('after central sends a reply and then goes away, the gateway decides the ne
     expect(journal.get('d')?.owner).toBeNull();
   }finally{await coordinator.stop();journal.close();}
 });
+
+test('offline replay stays on disk, then concurrent recovery callers drain each item once in order', async () => {
+  const journal = new OperationJournal(':memory:');
+  let connected = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls:string[] = [];
+  const central = {reconcile: jest.fn(async (_gateway, _event, result) => {
+    calls.push(result.id); if(calls.length === 1) await gate;
+  })} as any;
+  const replication = new Replication(journal, central, {} as any, () => connected);
+  try {
+    for(const id of ['one','two']){
+      journal.receive('gateway',{...report,deduplicationId:id});
+      await replication.observe('local',{id,active:false,snapshot:{meter:null,transactions:[]}} as any);
+    }
+    expect(calls).toEqual([]); expect(journal.replays('central')).toHaveLength(2);
+    connected = true;
+    const a=replication.flush('central'), b=replication.flush('central');
+    expect(calls).toEqual(['one']); release(); await Promise.all([a,b]);
+    expect(calls).toEqual(['one','two']); expect(journal.replays('central')).toHaveLength(0);
+  } finally {release?.();journal.close();}
+});

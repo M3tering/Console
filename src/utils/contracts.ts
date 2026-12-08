@@ -5,7 +5,7 @@ export async function meterIdFromPublicKeyContractCall(publicKey: string) {
   return Number(await rollupContract.m3terId(publicKey));
 }
 
-export async function meterLatestNonceContractCall(meterId: number) {
+export async function meterLatestNonceContractCall(meterId: number, blockTag?: 'finalized') {
   await contractsReady();
-  return Number(await rollupContract.nonce(meterId));
+  return Number(await rollupContract.nonce(meterId, blockTag ? {blockTag} : {}));
 }

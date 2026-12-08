@@ -1,0 +1,4 @@
+# Existing host proxy terminates TLS. Keep the bundled Caddy service out of normal Compose operations.
+services:
+  tls-proxy:
+    profiles: [bundled-tls]
