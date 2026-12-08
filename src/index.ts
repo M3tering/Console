@@ -35,7 +35,7 @@ import { loadExtensionsFromConfig, loadUIExtensionsFromConfig, runHook, notifyHo
 import setupDatabase from './store/sqlite';
 import { createLogger } from './utils/logger';
 import { warnRemovedManagerSettings } from './lib/legacy-config';
-import { watchResolver } from './utils/dns-watch';
+import { watchResolver, watchStaleDns } from './utils/dns-watch';
 
 const logger = createLogger('[index]');
 warnRemovedManagerSettings(process.env, message => logger.warn(message));
@@ -87,6 +87,14 @@ warnRemovedManagerSettings(process.env, message => logger.warn(message));
       logger.error('This container has no DNS server (Docker copied the host\'s DNS settings before its network was up). Restarting so Docker provides fresh ones.');
       process.exit(1);
     });
+    // The host moved to another network after this container started: its DNS settings point at the old
+    // network's server. Watch a name this Console needs (central, or the blockchain RPC) and restart if so.
+    const dnsProbe = (() => { for (const url of [process.env.CENTRAL_URL, process.env.MAINNET_RPC]) {
+      try { if (url) return new URL(url).hostname; } catch { /* not a URL */ } } return null; })();
+    if (dnsProbe) watchStaleDns(detail => {
+      logger.error(`This container's DNS settings are out of date (${detail}); the host probably changed network. Restarting so Docker provides the current ones.`);
+      process.exit(1);
+    }, { host: dnsProbe });
 
     await runHook('onAfterInit');
   } catch (error) {

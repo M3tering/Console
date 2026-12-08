@@ -17,7 +17,7 @@ import { mqttConnection } from '../lib/mqtt-config';
 import { applicationId } from '../lib/chirpstack-config';
 import { managedQueue } from '../services/grpc';
 import { createLogger } from '../utils/logger';
-import { watchResolver } from '../utils/dns-watch';
+import { watchResolver, watchStaleDns } from '../utils/dns-watch';
 import { watchLink } from './liveness';
 import { describeReport, describeReply, errorText } from '../utils/report-log';
 import type { ChirpstackQueue } from '../central/coordinator';
@@ -209,11 +209,17 @@ export async function runAgent():Promise<()=>Promise<void>> {
   };
   pruneJournal();
   const pruneTimer=setInterval(pruneJournal,60000);pruneTimer.unref();
-  const stop=async()=>{stopped=true;await rebroadcast.destroy();clearInterval(pruneTimer);stopResolverWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
+  const stop=async()=>{stopped=true;clearInterval(pruneTimer);stopResolverWatch();stopStaleDnsWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
   const stopResolverWatch=watchResolver(()=>{
     logger.error('This container has no DNS server (Docker copied the host\'s DNS settings before its network was up). Restarting so Docker provides fresh ones.');
     void stop().finally(()=>process.exit(1));
   });
+  // The gateway moved to another network (new Wi-Fi) after this container started: its copy of the DNS
+  // settings points at the old network's server, so central's name never resolves again until a restart.
+  const stopStaleDnsWatch=watchStaleDns(detail=>{
+    logger.error(`This container's DNS settings are out of date (${detail}); the gateway probably changed network. Restarting so Docker provides the current ones.`);
+    void stop().finally(()=>process.exit(1));
+  },{host:new URL(config.centralUrl).hostname});
   return stop;
 }
 if(require.main===module){
