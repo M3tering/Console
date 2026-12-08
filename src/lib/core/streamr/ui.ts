@@ -1,5 +1,6 @@
 import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
+import { meterLatestNonceContractCall } from "../../../utils/contracts";
 import { publishStream } from "./transport";
 import { managedRole, publishManaged } from '../../../central/distribution';
 import { lastPublish, recordPublish } from './state';
@@ -49,11 +50,11 @@ export default class implements UIHooks {
         <div class="page-heading">
           <div><span class="eyebrow">STREAMR NETWORK</span><h2>Keep the data flowing.</h2>
           <p>Publish your pending meter transactions to connected streams.</p></div>
-          <span class="count-badge" data-streamr-field="badge">${gateway ? "Central publishes" : `${status.pendingCount} pending`}</span>
+          <span class="count-badge" data-streamr-field="badge">${gateway ? "Central publishes" : status.pendingCount === null ? "Pending count unavailable" : `${status.pendingCount} pending`}</span>
         </div>
         <p class="section-description" data-streamr-field="scope">${escapeHtml(status.scope)}</p>
         <div class="publisher-summary">
-          <div class="publisher-stat"><span data-streamr-field="pending-label">${gateway ? "Readings kept here" : "Waiting to publish"}</span><strong data-streamr-field="pending">${gateway ? status.recordCount : status.pendingCount}</strong>
+          <div class="publisher-stat"><span data-streamr-field="pending-label">${gateway ? "Readings kept here" : "Waiting to publish"}</span><strong data-streamr-field="pending">${gateway ? status.recordCount : status.pendingCount ?? "Unavailable"}</strong>
           <small data-streamr-field="uncertain">${status.uncertainCount ? `${status.uncertainCount} with an uncertain outcome (not resent automatically)` : ""}</small></div>
           <div class="publisher-stat"><span>Last publish</span><strong data-streamr-field="last">${status.lastPublishTime ? new Date(status.lastPublishTime).toLocaleString() : "Never"}</strong>
           <small data-streamr-field="last-status">${status.lastPublishStatus ? (status.lastPublishStatus === "success" ? "Published successfully" : "Publish failed") : ""}</small></div>
@@ -117,10 +118,22 @@ export default class implements UIHooks {
    * Central: optionally only one gateway's meters. A managed gateway: central publishes. */
   async status(context: UIStatusContext = {}) {
     const role = (process.env.CONSOLE_ROLE || "standalone") as "standalone" | "central" | "gateway";
-    let records = await this.getPendingTransactions();
+    let records = getAllTransactionRecords();
     if (context.devEuis) {
       const tokens = new Set(context.devEuis.map((devEui) => getMeterByDevEui(devEui)?.tokenId).filter((id) => id !== undefined));
       records = records.filter((record) => tokens.has(record.identifier));
+    }
+    let pendingCount: number | null = 0;
+    if (role !== 'gateway') {
+      const finalized = new Map<number, number>();
+      try {
+        for (const id of new Set(records.map(record => record.identifier))) {
+          finalized.set(id, await meterLatestNonceContractCall(id, 'finalized'));
+        }
+        pendingCount = records.filter(record => record.nonce > finalized.get(record.identifier)!).length;
+      } catch {
+        pendingCount = null;
+      }
     }
     const scope = role === "gateway" ? "This gateway is managed by central, which publishes its readings to Streamr. During an outage the gateway also gossips pending readings."
       : role === "central" ? (context.gateway ? `Showing readings from ${context.gatewayName || "this gateway"}'s meters. Central publishes for every gateway together.`
@@ -129,17 +142,12 @@ export default class implements UIHooks {
     return {
       role, scope, gateway: context.gateway || null,
       recordCount: records.length,
-      // Readings stay until the chain confirms their nonce, and each publish sends all of them.
-      pendingCount: role === "gateway" ? 0 : records.length,
+      pendingCount,
       uncertainCount: 0,
       canPublish: role !== "gateway" && this.streamIds.length > 0,
       streamIds: this.streamIds, cronSchedule: this.cronSchedule,
       lastPublishTime: lastPublish.time, lastPublishStatus: lastPublish.status,
     };
-  }
-
-  private async getPendingTransactions(): Promise<TransactionRecord[]> {
-    return getAllTransactionRecords();
   }
 
   private async publishToStreamr(streamId: string, pendingTransactions: TransactionRecord[]) {

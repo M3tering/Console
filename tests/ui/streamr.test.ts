@@ -1,12 +1,15 @@
 import StreamrUI from '../../src/lib/core/streamr/ui';
+import { meterLatestNonceContractCall } from '../../src/utils/contracts';
 import { getAllTransactionRecords } from '../../src/store/sqlite';
 
+jest.mock('../../src/utils/contracts', () => ({ meterLatestNonceContractCall: jest.fn() }));
 jest.mock('@streamr/sdk', () => ({ StreamrClient: jest.fn() }));
 jest.mock('../../src/store/sqlite', () => ({ getAllTransactionRecords: jest.fn(() => []), getMeterByDevEui: jest.fn((devEui: string) => devEui === 'aaaaaaaaaaaaaaaa' ? { tokenId: 1 } : devEui === 'bbbbbbbbbbbbbbbb' ? { tokenId: 2 } : null) }));
 import { configurePublications } from '../../src/central/distribution';
 
 describe('Streamr desktop presentation', () => {
   const originalStream = process.env.STREAMR_STREAM_ID;
+  beforeEach(() => jest.mocked(meterLatestNonceContractCall).mockReset().mockResolvedValue(0));
   afterEach(() => {
     if (originalStream === undefined) delete process.env.STREAMR_STREAM_ID;
     else process.env.STREAMR_STREAM_ID = originalStream;
@@ -25,7 +28,7 @@ describe('Streamr desktop presentation', () => {
   });
   it('renders configured streams as text and enables publishing pending transactions', async () => {
     process.env.STREAMR_STREAM_ID = 'example/<script>&"';
-    (getAllTransactionRecords as jest.Mock).mockReturnValueOnce([{ nonce: 1 }]);
+    (getAllTransactionRecords as jest.Mock).mockReturnValueOnce([{ identifier: 1, nonce: 1 }]);
     const window = await new StreamrUI().getAppWindow();
     expect(window.contentHtml).toContain('1 pending');
     expect(window.contentHtml).toContain('example/&lt;script&gt;&amp;&quot;');
@@ -40,19 +43,33 @@ describe('Streamr desktop presentation', () => {
 
     it('central counts every reading not yet confirmed on-chain, for every gateway or one gateway\'s meters', async () => {
       process.env.CONSOLE_ROLE = 'central'; process.env.STREAMR_STREAM_ID = 'stream/a';
+      jest.mocked(meterLatestNonceContractCall).mockResolvedValue(1);
       configurePublications(':memory:');
       (getAllTransactionRecords as jest.Mock).mockReturnValue(records);
       const ui = new StreamrUI();
-      expect(await ui.getStatusData()).toMatchObject({ role: 'central', pendingCount: 4, uncertainCount: 0, canPublish: true });
+      expect(await ui.getStatusData()).toMatchObject({ role: 'central', recordCount: 4, pendingCount: 2, uncertainCount: 0, canPublish: true });
+      expect(jest.mocked(meterLatestNonceContractCall).mock.calls).toEqual([[1, 'finalized'], [2, 'finalized']]);
       // Publishing does not remove readings from the count: they are resent until the chain confirms them.
       const { publishManaged } = require('../../src/central/distribution');
       const send = jest.fn(async () => {});
       await publishManaged('streamr:stream/a', records, send); await publishManaged('streamr:stream/a', records, send);
       expect(send).toHaveBeenCalledTimes(2);
-      expect(await ui.getStatusData()).toMatchObject({ pendingCount: 4 });
+      expect(await ui.getStatusData()).toMatchObject({ pendingCount: 2 });
+      jest.mocked(meterLatestNonceContractCall).mockClear();
       const scoped = await ui.getStatusData({ gateway: 'g2', gatewayName: 'South', devEuis: ['bbbbbbbbbbbbbbbb'] });
-      expect(scoped).toMatchObject({ gateway: 'g2', recordCount: 1, pendingCount: 1 });
+      expect(scoped).toMatchObject({ gateway: 'g2', recordCount: 1, pendingCount: 0 });
+      expect(jest.mocked(meterLatestNonceContractCall).mock.calls).toEqual([[2, 'finalized']]);
       expect(scoped.scope).toContain("South's meters");
+      (getAllTransactionRecords as jest.Mock).mockReturnValue([]);
+    });
+
+    it('shows an unavailable count when a finalized nonce cannot be read', async () => {
+      process.env.CONSOLE_ROLE = 'standalone';
+      jest.mocked(meterLatestNonceContractCall).mockRejectedValue(new Error('RPC offline'));
+      (getAllTransactionRecords as jest.Mock).mockReturnValue(records);
+      const ui = new StreamrUI();
+      expect(await ui.getStatusData()).toMatchObject({ recordCount: 4, pendingCount: null });
+      expect((await ui.getAppWindow()).contentHtml).toContain('Pending count unavailable');
       (getAllTransactionRecords as jest.Mock).mockReturnValue([]);
     });
 
@@ -63,6 +80,7 @@ describe('Streamr desktop presentation', () => {
       expect(await ui.getStatusData()).toMatchObject({ role: 'gateway', pendingCount: 0, recordCount: 4, canPublish: false });
       const window = await ui.getAppWindow();
       expect(window.contentHtml).toContain('Central publishes');
+      expect(meterLatestNonceContractCall).not.toHaveBeenCalled();
       expect(window.contentHtml).toMatch(/data-streamr-field="publish"[^>]*disabled[^>]*hidden/);
       (getAllTransactionRecords as jest.Mock).mockReturnValue([]);
     });

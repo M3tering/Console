@@ -127,6 +127,18 @@ if [[ "$role" == central && "$(env_value CENTRAL_EXTERNAL_TLS)" == true ]]; then
   compose+=(-f compose.external-tls.yaml)
   compose_file="$compose_file:compose.external-tls.yaml"
 fi
+# Keep operator overrides in their configured order after the role defaults. The base,
+# TLS and updater files are selected by their role settings on every deployment.
+IFS=: read -ra configured_files <<< "$(env_value COMPOSE_FILE)"
+for file in "${configured_files[@]}"; do
+  relative_file=${file#"$PWD/"}
+  case "${relative_file#./}" in
+    compose.yaml|compose.central.yaml|compose.gateway.yaml|compose.external-tls.yaml|compose.updater.yaml) continue ;;
+  esac
+  [[ -f "$file" && -r "$file" ]] || { echo "Cannot read configured Compose override: $file" >&2; exit 2; }
+  compose+=(-f "$file")
+  compose_file+=":$file"
+done
 # Gateways: run the signed updater when the owner enabled it, or keep an existing one current.
 manage_updater=false
 if [[ "$role" == gateway ]] && { [[ "$(env_value REMOTE_UPDATES_ENABLED)" == true ]] ||
@@ -263,11 +275,12 @@ fi
 # Compose reads COMPOSE_FILE and COMPOSE_PROJECT_NAME from .env. Only these two lines are touched;
 # rewriting in place keeps the file's owner-only permissions.
 set_env_value() {
-  local name=$1 value=$2 tmp
+  local name=$1 value=$2 tmp replacement
   [[ "$(env_value "$name")" == "$value" ]] && return 0
   tmp=$(mktemp) || return 1
   if grep -q "^[[:space:]]*$name[[:space:]]*=" .env; then
-    sed "s|^[[:space:]]*$name[[:space:]]*=.*|$name=$value|" .env > "$tmp"
+    replacement=$(printf '%s' "$value" | sed 's/[\&|]/\\&/g')
+    sed "s|^[[:space:]]*$name[[:space:]]*=.*|$name=$replacement|" .env > "$tmp"
   else
     { cat .env; [[ -z "$(tail -c 1 .env)" ]] || echo
       [[ "$name" != COMPOSE_FILE ]] || echo "# Set by ./auto-compose.sh: plain 'docker compose logs -f' follows the role running here."

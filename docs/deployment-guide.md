@@ -460,10 +460,14 @@ docker compose ps
 Container logs are capped at 5 files of 10 MB per container (older lines are dropped), so they never fill
 the disk. This applies once `./auto-compose.sh` has recreated the containers.
 
-This works because `./auto-compose.sh` keeps two lines in `.env` up to date after each successful
-deploy: `COMPOSE_FILE` (the role's compose file) and `COMPOSE_PROJECT_NAME`. It doesn't change
-anything else in the file. The explicit form still works and is what you need for the gateway
-updater, whose compose file is only added by the script:
+After each successful deployment, `./auto-compose.sh` records the role's Compose files and project
+name in `.env`. To keep a local override, append its path to `COMPOSE_FILE`, for example
+`compose.central.yaml:compose.external-tls.yaml:compose.waku-edge.yaml`. The installer applies
+custom files in the listed order after the role defaults and checks the configuration before
+stopping Console. Start any additional services defined by those files with
+`docker compose up -d <service>`.
+
+Use the explicit file list for the gateway updater:
 
 ```sh
 docker compose -f compose.gateway.yaml logs -f agent

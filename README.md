@@ -33,7 +33,7 @@ Full details are in the [deployment guide](docs/deployment-guide.md).
 | Command | Where | What it does |
 |---|---|---|
 | `./auto-compose.sh` | Any machine | Installs or updates the Console for the role in `.env` (standalone, central or gateway). The first run creates `.env`. Update with `git pull && ./auto-compose.sh`; pin a build with `--image ghcr.io/<owner>/console:<tag>`. |
-| `./prover-pending.sh` | Central or standalone | Lists readings waiting for the prover: per meter, the nonce confirmed on-chain and the stored readings above it, and any gap. Read-only. `--show N`, `--show all`, `--show 0` (counts only). |
+| `./prover-pending.sh` | Central or standalone | Lists readings waiting for the prover: each meter’s finalized on-chain nonce, stored readings above it, and any gap before the first pending reading. Read-only. `--show N`, `--show all`, `--show 0` (counts only). |
 | `./prover-batch.sh` | Central or standalone | Sends readings not yet confirmed on-chain to the prover now: each meter's lowest 100 nonces. `--limit N` per meter, `--all` for everything (what the scheduled job sends). |
 | `./journal-status.sh` | Managed gateway | Shows the agent's journal: how full it is, reports by state and meter, anything in progress or uncertain, and what is waiting for central. Read-only. `--show N`. |
 | `docker compose logs -f` | Any machine | Follows the logs of the role running here (central: console and HTTPS proxy; gateway: console and agent). |
