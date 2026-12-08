@@ -30,7 +30,10 @@ if [[ -z "$compose_file" ]]; then
   esac
 fi
 project=$(env_value COMPOSE_PROJECT_NAME)
-args=(docker compose -f "$compose_file")
+# COMPOSE_FILE may list several files separated by ":" (e.g. central behind an external TLS proxy).
+args=(docker compose)
+IFS=: read -ra compose_files <<< "$compose_file"
+for file in "${compose_files[@]}"; do args+=(-f "$file"); done
 [[ -z "$project" ]] || args+=(--project-name "$project")
 [[ -n "$("${args[@]}" ps -q console 2>/dev/null)" ]] || { echo "The Console isn't running here ($compose_file). Start it with ./auto-compose.sh." >&2; exit 1; }
 exec "${args[@]}" exec -T -e PROVER_PENDING_SHOW="$show" console node - < scripts/prover-pending.cjs
