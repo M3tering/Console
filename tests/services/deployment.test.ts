@@ -322,6 +322,27 @@ case "$*" in *' ps -q console') [[ "$RUNNING" == true ]] && echo container ;; *'
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 
+test('the command scripts pass every file of a multi-file COMPOSE_FILE (central behind an external TLS proxy)', () => {
+  for (const [script, helper] of [['prover-batch.sh','prover-batch.cjs'],['prover-pending.sh','prover-pending.cjs'],['journal-status.sh','journal-status.cjs']]) {
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-multi-'));
+    try {
+      fs.copyFileSync(script,path.join(dir,script));
+      fs.mkdirSync(path.join(dir,'scripts'));fs.writeFileSync(path.join(dir,'scripts',helper),'// helper\n');
+      const log=path.join(dir,'calls');fs.writeFileSync(log,'');
+      fs.writeFileSync(path.join(dir,'docker'),`#!/bin/bash
+printf '%s\\n' "$*" >> "$DEPLOY_LOG"
+case "$*" in *' ps -q console') echo container ;; *' printenv AGENT_QUEUE_LIMIT') echo 50000 ;; *' console node -') cat >/dev/null ;; esac
+`,{mode:0o755});
+      fs.writeFileSync(path.join(dir,'.env'),'CONSOLE_ROLE=central\nCOMPOSE_FILE=compose.central.yaml:compose.external-tls.yaml\nCOMPOSE_PROJECT_NAME=console\n');
+      const r=spawnSync('bash',[script],{cwd:dir,encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,DEPLOY_LOG:log}});
+      expect(r.status).toBe(0);
+      const calls=fs.readFileSync(log,'utf8');
+      expect(calls).toContain('compose -f compose.central.yaml -f compose.external-tls.yaml --project-name console exec -T');
+      expect(calls).not.toContain('compose.central.yaml:compose.external-tls.yaml');
+    } finally {fs.rmSync(dir,{recursive:true,force:true});}
+  }
+});
+
 test('prover-pending.sh lists pending readings in the running Console, read-only', () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-pending-'));
   try {

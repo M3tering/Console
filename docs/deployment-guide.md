@@ -75,8 +75,15 @@ On an existing checkout, point it at this repository once:
    CHIRPSTACK_HOST=localhost
    ETHEREUM_PRIVATE_KEY=<wallet key for this Console>
    ```
-   Keep the template's contract and Streamr values unless you know you need
-   others. The script refuses to start while any `...` placeholder is left.
+   Keep the template's contract values unless you know you need others. Set a
+   destination for each way this Console should publish readings: the template
+   leaves them empty, and a transport without one is switched off (see
+   [Publishing readings](#publishing-readings-prover-streamr-waku)). For the
+   Streamr stream used so far:
+   ```dotenv
+   STREAMR_STREAM_ID=0x567853282663b601bfdb9203819b1fbb3fe18926/m3tering/test
+   ```
+   The script refuses to start while any `...` placeholder is left.
 3. **Start it.**
    ```sh
    ./auto-compose.sh
@@ -164,19 +171,48 @@ same meter. Fix the error shown and run the script again.
 The gateway's own LAN desktop at `http://<gateway-ip>:3000` keeps working, without
 a login.
 
-## The prover
+## Publishing readings (prover, Streamr, Waku)
 
-Readings are sent to the prover (`PREFERRED_PROVER_NODE`) in two ways:
+Signed readings are published over three transports. Each is on only when its destination is set:
 
-- **As each reading arrives:** once per reading. On central this covers every gateway's readings,
-  including those handed over after a gateway decided them on its own.
-- **On `PROVER_CRONSCHEDULE`:** every stored reading whose nonce is not yet confirmed on-chain is sent
-  again, on every run, until the chain confirms it. Each run first checks the chain and prunes the
-  readings that are confirmed.
+| Transport | Setting | Module |
+|---|---|---|
+| Prover | `PREFERRED_PROVER_NODE` (HTTPS URL) | `core/prover` |
+| Streamr | `STREAMR_STREAM_ID` (one or more stream IDs, comma-separated) | `core/streamr` |
+| Waku | `WAKU_REST_URL` (a local Logos Delivery Edge client) | `core/waku` |
 
-While central is unreachable, a managed gateway sends the readings it decides itself to the prover, if
-its own `.env` sets `PREFERRED_PROVER_NODE`. Central's scheduled runs resend them later anyway. A gateway
-never publishes to Streamr or Arweave; central does that.
+Every enabled transport publishes:
+
+- **As each reading arrives:** once per reading, all transports at the same time. On central this
+  covers every gateway's readings, including those handed over after a gateway decided them itself.
+- **On `ACTION_REBROADCAST_CRON`** (default hourly): every stored reading whose nonce is not yet
+  *finalized* on-chain is sent again, on every run, until it is. Each run first checks the chain and
+  prunes the readings that are finalized. Without `ACTION_REBROADCAST_CRON`, the older
+  `PROVER_CRONSCHEDULE` and `STREAMR_CRONSCHEDULE` still apply; when it is set, it replaces them.
+
+Readings go out in batches of at most 100 from one meter, in nonce order. Only Arweave uploads happen
+once per reading.
+
+### Gateways publish for themselves while central is down
+
+A managed gateway normally publishes nothing: central does. While central is unreachable, the gateway
+publishes the readings it decides itself, so they reach the network without waiting for central:
+
+- **Each reading the gateway decides** goes at once to the prover, Streamr and Waku, whichever of them
+  the gateway's own `.env` configures.
+- **On `ACTION_REBROADCAST_CRON`** (default hourly), while central is still away, the agent asks the
+  gateway's Console to resend all its pending readings over the same transports.
+
+When central is back it takes over, and its own scheduled runs resend anything still not finalized.
+A gateway never uploads to Arweave. For a gateway to publish during an outage:
+
+- Set the destinations in its `.env`, the same as central's: `PREFERRED_PROVER_NODE`,
+  `STREAMR_STREAM_ID`, and for Waku `WAKU_REST_URL` with `core/waku` in `BACKEND_MODULES`.
+- **Streamr:** the gateway's own wallet (`ETHEREUM_PRIVATE_KEY`) needs publish permission on the stream.
+  Without it, each publish fails and is logged (`Managed publication failed …`,
+  `Gateway fallback publication is unavailable.`); billing is not affected.
+- **Waku:** a Logos Delivery Edge client must run on the gateway, at the `WAKU_REST_URL` address.
+- Leave a destination empty to keep the gateway from publishing to it.
 
 To send a batch now instead of waiting for the schedule, run this in the Console folder on central or
 a standalone Console:
@@ -205,16 +241,17 @@ Logs: `Sending N transactions to prover at …`, then `Prover response (text): �
 
 ## The Streamr app
 
-Every publish, the hourly `STREAMR_CRONSCHEDULE` run or **Publish Now**, sends all stored readings
-whose nonce is not yet confirmed on-chain. They are sent again on every run until the chain confirms
-them; then they are pruned. Only Arweave uploads happen once per reading.
+Each new reading is published to every configured stream as it arrives. The scheduled run
+(`ACTION_REBROADCAST_CRON`, or `STREAMR_CRONSCHEDULE` when that is unset) and **Publish Now** send all
+stored readings whose nonce is not yet finalized on-chain. They are sent again on every run until the
+chain finalizes them; then they are pruned. With no `STREAMR_STREAM_ID`, Streamr and its app are off.
 
 | Where | What it shows | Publish Now |
 |---|---|---|
 | Standalone | Readings not yet confirmed on-chain | Publishes them to every configured stream |
 | Central, **Central server** selected | Readings not yet confirmed on-chain, from every gateway | Publishes them, for every gateway |
 | Central, a gateway selected | The same, for that gateway's meters only | Same as above: central publishes for every gateway together |
-| A managed gateway's own Console | How many readings are kept locally; central publishes them | Hidden |
+| A managed gateway's own Console | How many readings are kept locally; central publishes them, and the gateway too while central is down | Hidden |
 
 The window refreshes when you open it, after **Publish Now**, when you switch gateway and every 30
 seconds while open. **Last publish** covers both the hourly job and **Publish Now**.
@@ -389,7 +426,12 @@ Settings are needed (✓), optional (opt) or not used (–) per setup.
 | `MQTT_URL` | opt | – | opt | Defaults to `CHIRPSTACK_HOST:1883` |
 | `ETHEREUM_PRIVATE_KEY` | ✓ | ✓ | ✓ | Wallet for this Console |
 | `MAINNET_RPC`, `ROLLUP_CONTRACT_ADDRESS` | ✓ | ✓ | ✓ | Keep the template values unless told otherwise |
-| `BACKEND_MODULES`, `UI_MODULES`, `STREAMR_*` | ✓ | ✓ | ✓ | Keep the template values |
+| `BACKEND_MODULES`, `UI_MODULES` | ✓ | ✓ | ✓ | Keep the template values; add `core/waku` for Waku |
+| `PREFERRED_PROVER_NODE` | opt | opt | opt | Prover URL; empty = no prover. On a gateway, used only while central is down |
+| `STREAMR_STREAM_ID` | opt | ✓ | opt | Stream ID(s); empty = Streamr off. The Console's wallet needs publish permission |
+| `WAKU_REST_URL`, `WAKU_CONTENT_TOPIC` | opt | opt | opt | Local Logos Delivery Edge client; empty = Waku off |
+| `ACTION_REBROADCAST_CRON` | opt | opt | opt | When pending readings are resent on every transport; default hourly |
+| `CENTRAL_EXTERNAL_TLS` | – | opt | – | `true` when a proxy already on the host serves HTTPS; the bundled Caddy is then not started |
 | `PORT` | opt | opt | opt | Default `3000` |
 | `CENTRAL_DOMAIN` | – | ✓ | – | DNS name for HTTPS |
 | `CENTRAL_ADMIN_USERNAME` | – | opt | – | Default `admin` |

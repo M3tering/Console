@@ -209,7 +209,7 @@ export async function runAgent():Promise<()=>Promise<void>> {
   };
   pruneJournal();
   const pruneTimer=setInterval(pruneJournal,60000);pruneTimer.unref();
-  const stop=async()=>{stopped=true;clearInterval(pruneTimer);stopResolverWatch();stopStaleDnsWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
+  const stop=async()=>{stopped=true;rebroadcast.stop();clearInterval(pruneTimer);stopResolverWatch();stopStaleDnsWatch();clearTimeout(reconnect);clearInterval(timer);central.disconnect();socket?.terminate();await mqtt.endAsync(false);await coordinator.stop();await draining;await historySync;journal.close();};
   const stopResolverWatch=watchResolver(()=>{
     logger.error('This container has no DNS server (Docker copied the host\'s DNS settings before its network was up). Restarting so Docker provides fresh ones.');
     void stop().finally(()=>process.exit(1));
