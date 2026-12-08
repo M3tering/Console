@@ -121,6 +121,12 @@ if [[ -z "$project" ]]; then
 fi
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo 'Invalid Compose project name.' >&2; exit 2; }
 compose=(docker compose --project-name "$project" -f "$compose_file")
+external_tls=false
+if [[ "$role" == central && "$(env_value CENTRAL_EXTERNAL_TLS)" == true ]]; then
+  external_tls=true
+  compose+=(-f compose.external-tls.yaml)
+  compose_file="$compose_file:compose.external-tls.yaml"
+fi
 # Gateways: run the signed updater when the owner enabled it, or keep an existing one current.
 manage_updater=false
 if [[ "$role" == gateway ]] && { [[ "$(env_value REMOTE_UPDATES_ENABLED)" == true ]] ||
@@ -248,7 +254,7 @@ if [[ -n "$old_id" && "$old_id" != "$new_id" && -z "$(docker ps -aq --filter "an
   # No force: Docker keeps images that still have other tags/references.
   docker image rm "$old_id" || echo 'Previous image retained because it is still referenced.'
 fi
-if [[ "$role" == central ]]; then
+if [[ "$role" == central && "$external_tls" == false ]]; then
   # TLS proxy (Caddy) publishes the loopback-only Console on ports 80/443.
   "${compose[@]}" up --detach tls-proxy || { echo 'Console is running, but the TLS proxy failed to start; check ports 80/443.' >&2; exit 1; }
 fi

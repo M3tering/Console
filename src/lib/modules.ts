@@ -17,8 +17,20 @@ export function parseModuleReference(input: string): ModuleReference {
   return { reference, builtIn: false, repository: `${match[1]}/${match[2]}`, ref: match[3] };
 }
 
+export function streamrStreamIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.STREAMR_STREAM_ID || '').split(',').map(id => id.trim()).filter(Boolean);
+}
+
 export function getModuleConfiguration(env: NodeJS.ProcessEnv = process.env) {
-  const modules = (env.BACKEND_MODULES || '').split(',').map(value => value.trim()).filter(Boolean);
+  const disabled = new Set<string>();
+  if (!env.PREFERRED_PROVER_NODE?.trim()) disabled.add('core/prover');
+  if (!streamrStreamIds(env).length) {
+    disabled.add('core/streamr');
+    disabled.add('core/streamr/ui');
+  }
+  if (!env.WAKU_REST_URL?.trim()) disabled.add('core/waku');
+  const enabledReference = (reference: string) => !disabled.has(reference.replace(/\/index$/, ''));
+  const modules = (env.BACKEND_MODULES || '').split(',').map(value => value.trim()).filter(value => value && enabledReference(value));
   const uiModules: Record<string, string> = Object.create(null);
   for (const entry of (env.UI_MODULES || '').split(',').map(value => value.trim()).filter(Boolean)) {
     const delimiter = entry.indexOf(':');
@@ -26,6 +38,9 @@ export function getModuleConfiguration(env: NodeJS.ProcessEnv = process.env) {
     if (delimiter < 1 || !/^[a-zA-Z0-9_-]+$/.test(id) || !reference) throw new Error(`Invalid UI module: ${entry}`);
     if (Object.hasOwnProperty.call(uiModules, id)) throw new Error(`Duplicate UI module ID: ${id}`);
     uiModules[id] = reference;
+  }
+  for (const [id, reference] of Object.entries(uiModules)) {
+    if (!enabledReference(reference)) delete uiModules[id];
   }
   const references = [...modules, ...Object.values(uiModules), ...(env.MODULES || '').split(',').map(value => value.trim()).filter(Boolean)].map(parseModuleReference);
   const repositories = new Map<string, ModuleReference>();

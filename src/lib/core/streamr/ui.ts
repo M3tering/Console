@@ -1,14 +1,15 @@
+import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
-import { buildBatchPayload, retry } from "../../utils";
+import { publishStream } from "./transport";
 import { managedRole, publishManaged } from '../../../central/distribution';
 import { lastPublish, recordPublish } from './state';
 import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, TransactionRecord, UIStatusContext } from "../../../types";
-import { StreamrClient } from "@streamr/sdk";
+
 import { createLogger } from "../../../utils/logger";
 
 const logger = createLogger("[streamr-ui]");
 
-const { ETHEREUM_PRIVATE_KEY } = process.env;
+
 
 // Configuration values are text content in the extension's HTML presentation.
 function escapeHtml(value: string): string {
@@ -24,8 +25,8 @@ function escapeHtml(value: string): string {
  * a panel showing stream configuration and a manual publish action
  */
 export default class implements UIHooks {
-  private streamIds: string[] = process.env.STREAMR_STREAM_ID ? process.env.STREAMR_STREAM_ID.split(",") : [];
-  private cronSchedule: string = process.env.STREAMR_CRONSCHEDULE || "0 * * * *";
+  private streamIds = streamrStreamIds();
+  private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || "0 * * * *";
 
   getAppIcon(): UIAppIcon {
     return {
@@ -78,7 +79,8 @@ export default class implements UIHooks {
         buttonClass: "is-warning",
         handler: async () => {
           if (process.env.CONSOLE_ROLE === 'gateway') return { message: 'Central publishes for managed gateways. Readings here are kept for reconciliation.' };
-          const pendingTransactions = await this.getPendingTransactions();
+          const { getSyncedPendingTransactions } = await import("../../sync");
+          const pendingTransactions = await getSyncedPendingTransactions();
 
           if (pendingTransactions.length === 0) {
             return { message: "No pending transactions to publish" };
@@ -88,7 +90,7 @@ export default class implements UIHooks {
             await Promise.all(
               this.streamIds.map(async (streamId) => {
                 logger.info(`Publishing to stream: ${streamId}`);
-                await retry(() => this.publishToStreamr(streamId, pendingTransactions), 3, 2000);
+                await this.publishToStreamr(streamId, pendingTransactions);
               }),
             );
 
@@ -120,7 +122,7 @@ export default class implements UIHooks {
       const tokens = new Set(context.devEuis.map((devEui) => getMeterByDevEui(devEui)?.tokenId).filter((id) => id !== undefined));
       records = records.filter((record) => tokens.has(record.identifier));
     }
-    const scope = role === "gateway" ? "This gateway is managed by central, which publishes its readings to Streamr."
+    const scope = role === "gateway" ? "This gateway is managed by central, which publishes its readings to Streamr. During an outage the gateway also gossips pending readings."
       : role === "central" ? (context.gateway ? `Showing readings from ${context.gatewayName || "this gateway"}'s meters. Central publishes for every gateway together.`
         : "Showing readings from every gateway. Central publishes them on the schedule below.")
       : "";
@@ -141,35 +143,8 @@ export default class implements UIHooks {
   }
 
   private async publishToStreamr(streamId: string, pendingTransactions: TransactionRecord[]) {
-    if (managedRole()) return publishManaged(`streamr:${streamId}`, pendingTransactions, records => this.publishBatch(streamId, records));
-    return this.publishBatch(streamId, pendingTransactions);
+    if (managedRole()) return publishManaged(`streamr:${streamId}`, pendingTransactions, records => publishStream(streamId, records));
+    return publishStream(streamId, pendingTransactions);
   }
 
-  private async publishBatch(streamId: string, pendingTransactions: TransactionRecord[]) {
-    if (!ETHEREUM_PRIVATE_KEY) {
-      throw new Error("Missing ETHEREUM_PRIVATE_KEY");
-    }
-
-    const streamrClient = new StreamrClient({
-      auth: { privateKey: ETHEREUM_PRIVATE_KEY },
-    });
-
-    try {
-      const stream = await retry(() => streamrClient.getStream(streamId), 3, 2000);
-      const batchPayload = buildBatchPayload(pendingTransactions);
-      await new Promise((resolve) => setTimeout(resolve, 2000)); // wait for 2 seconds to ensure connection is established
-      await stream.publish(batchPayload);
-      await new Promise((resolve) => setTimeout(resolve, 100000)); // wait for 100 seconds to ensure message is sent
-      logger.info(`Published ${pendingTransactions.length} transactions to stream ${streamId}`);
-    } catch (error) {
-      logger.error(`Error publishing to Streamr:`, error);
-      throw error;
-    } finally {
-      try {
-        await streamrClient.destroy();
-      } catch (destroyError) {
-        logger.error(`Error destroying client:`, destroyError);
-      }
-    }
-  }
 }

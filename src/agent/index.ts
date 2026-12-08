@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import fs from 'fs';
+import cron from 'node-cron';
 import path from 'path';
 import { connect, MqttClient } from 'mqtt';
 import WebSocket from 'ws';
@@ -59,8 +60,11 @@ export async function runAgent():Promise<()=>Promise<void>> {
   let connectedAt=0,attempt=0,mqttState:Health['mqtt']='connecting',lastError:Health['lastError']='none';
   let historyAvailable=false;
   const central=new SocketDecider(()=>socket,config.decisionTimeoutMs);
-  const replication=new Replication(journal,central,local);
   const healthy=()=>socket?.readyState===WebSocket.OPEN&&Date.now()-connectedAt>=config.recoveryHealthyMs;
+  const replication=new Replication(journal,central,local,()=>socket?.readyState===WebSocket.OPEN);
+  const rebroadcast = cron.schedule(process.env.ACTION_REBROADCAST_CRON || '0 * * * *', async () => {
+    if (!healthy()) await local.rebroadcast().catch(() => logger.warn('Gateway fallback publication is unavailable.'));
+  }, {name:'gateway-offline-rebroadcast', noOverlap:true});
   // Log every reply the agent puts in ChirpStack's queue, and every failed attempt.
   const queue:ChirpstackQueue={list:devEui=>managedQueue.list(devEui),enqueue:async decision=>{
     try{const id=await managedQueue.enqueue(decision);logger.info(`Reply enqueued to ChirpStack for ${decision.devEui} (queue id ${id}): ${describeReply(decision.bytes)}`);return id;}
@@ -186,7 +190,7 @@ export async function runAgent():Promise<()=>Promise<void>> {
       try{const state=await updater.status();updatesEnabled=state.enabled;
         if(socket?.readyState===WebSocket.OPEN)for(const job of state.jobs){if(updateStatuses.get(job.id)!==job.status){socket.send(JSON.stringify({v:1,type:'update-progress',id:job.id,status:job.status}));updateStatuses.set(job.id,job.status);}}
       }catch{updatesEnabled=false;}
-      try{await replication.flush('local');}catch{}try{await replication.flush('central');}catch{}await coordinator.drain();})()
+      try{await replication.flush('local');}catch{}if(socket?.readyState===WebSocket.OPEN)try{await replication.flush('central');}catch{}await coordinator.drain();})()
       .catch(()=>{lastError='storage';}).finally(()=>{draining=undefined;});
   },5000);timer.unref();connectCentral();
   // Settled history is removed regularly (default after 24 hours), so the journal never fills up and

@@ -41,7 +41,7 @@ esac
 function runCentral(environment:string, existingDb=false) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-central-'));
   try {
-    for(const file of ['auto-compose.sh','compose.yaml','compose.central.yaml'])fs.copyFileSync(file,path.join(dir,file));
+    for(const file of ['auto-compose.sh','compose.yaml','compose.central.yaml','compose.external-tls.yaml'])fs.copyFileSync(file,path.join(dir,file));
     fs.writeFileSync(path.join(dir,'.env'),environment);
     fs.mkdirSync(path.join(dir,'.data'));if(existingDb)fs.writeFileSync(path.join(dir,'.data','central.db'),'db');
     const log=path.join(dir,'calls');fs.writeFileSync(log,'');
@@ -285,7 +285,7 @@ test('GATEWAY_FALLBACK_PORT in .env moves the check to that port',()=>{
 test('the role lines in .env are updated in place, keep the file owner-only, and are not duplicated', () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-role-'));
   try {
-    for(const file of ['auto-compose.sh','compose.yaml','compose.central.yaml'])fs.copyFileSync(file,path.join(dir,file));
+    for(const file of ['auto-compose.sh','compose.yaml','compose.central.yaml','compose.external-tls.yaml'])fs.copyFileSync(file,path.join(dir,file));
     fs.writeFileSync(path.join(dir,'.env'),'CONSOLE_ROLE=central\nCENTRAL_DOMAIN=console.example.test\nCOMPOSE_FILE=compose.yaml\n',{mode:0o600});
     fs.mkdirSync(path.join(dir,'.data'));fs.writeFileSync(path.join(dir,'.data','central.db'),'db');
     fs.writeFileSync(path.join(dir,'docker'),"#!/bin/bash\ncase \"$*\" in *'ps -q console'*) echo new-container ;; esac\n",{mode:0o755});
@@ -360,4 +360,11 @@ case "$*" in *' ps -q console') echo container ;; *' agent printenv AGENT_QUEUE_
     ({calls}=run('--show','100'));expect(calls).toContain('JOURNAL_SHOW=100 -e JOURNAL_LIMIT=10000');
     for(const bad of [['--show','x'],['--nope']]){({r,calls}=run(...bad));expect(r.status).toBe(2);expect(calls).toBe('');}
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('external TLS keeps the bundled proxy off and records both Compose files', () => {
+  const {run,calls} = runCentral('CONSOLE_ROLE=central\nCENTRAL_DOMAIN=console.example.test\nCENTRAL_EXTERNAL_TLS=true\nCENTRAL_ADMIN_PASSWORD=long-password\n');
+  expect(run.status).toBe(0);
+  expect(calls).toContain('-f compose.central.yaml -f compose.external-tls.yaml');
+  expect(calls).not.toContain('up --detach tls-proxy');
 });

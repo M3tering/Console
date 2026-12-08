@@ -1,4 +1,5 @@
 import fs from 'fs';
+import cron from 'node-cron';
 import os from 'os';
 import path from 'path';
 import http from 'http';
@@ -29,7 +30,9 @@ test('agent persists before MQTT ack, filters ports, reconnects its own session 
   const environment={...process.env},directory=fs.mkdtempSync(path.join(os.tmpdir(),'agent-runtime-'));
   writeOwnerSecret(path.join(directory,'credential'),`${gateway}:${'a'.repeat(43)}`);writeOwnerSecret(path.join(directory,'fallback-secret'),'fixture-loopback-secret-not-for-production');
   const compute=jest.fn(async(report,sink)=>sink({devEui:report.deviceInfo.devEui,fPort:2,confirmed:false,bytes:[0,0,0,0,0,0,0,0,0]}));
-  const processor=new DurableProcessor(':memory:',compute),fallback=fallbackServer(processor,'fixture-loopback-secret-not-for-production',gateway);
+  const republish = jest.fn(async () => {});
+  const schedules = jest.spyOn(cron,'schedule');
+  const processor=new DurableProcessor(':memory:',compute),fallback=fallbackServer(processor,'fixture-loopback-secret-not-for-production',gateway,republish);
   await new Promise<void>(resolve=>fallback.listen(0,'127.0.0.1',resolve));
   const remote=new DurableProcessor(':memory:',async()=>{throw new Error('Central must not decide during recovery hysteresis');});
   const central=http.createServer(),wss=new WebSocketServer({server:central});
@@ -62,13 +65,23 @@ test('agent persists before MQTT ack, filters ports, reconnects its own session 
     // Wait for local fixture RPC, never for a real broker or chain.
     for(let tries=0;tries<100&&!jest.mocked(managedQueue.enqueue).mock.calls.length;tries++)await new Promise(resolve=>setTimeout(resolve,5));
     expect(managedQueue.enqueue).toHaveBeenCalledTimes(1);expect(compute).toHaveBeenCalledTimes(1);
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise(resolve => setTimeout(resolve,20));
+    const retryDuringOutage = schedules.mock.calls.at(-1)![1] as () => Promise<void>;
+    await retryDuringOutage();
+    expect(republish).toHaveBeenCalledTimes(1);
+    expect(compute).toHaveBeenCalledTimes(1);
     await stop();stop=undefined;
+    process.env.CENTRAL_RECOVERY_HEALTHY_MS='100';
     const reconnected=once(wss,'connection');stop=await runAgent();await reconnected;
     const restored=jest.mocked(connect).mock.results.at(-1)!.value as ReturnType<typeof connect>;
     restored.handleMessage(packet(event),error=>expect(error).toBeUndefined());
+    await new Promise(resolve=>setTimeout(resolve,150));
+    await (schedules.mock.calls.at(-1)![1] as () => Promise<void>)();
+    expect(republish).toHaveBeenCalledTimes(1);
     await stop();stop=undefined;expect(managedQueue.enqueue).toHaveBeenCalledTimes(1);expect(compute).toHaveBeenCalledTimes(1);
   }finally{
-    await stop?.();for(const client of wss.clients)client.terminate();wss.close();
+    schedules.mockRestore();await stop?.();for(const client of wss.clients)client.terminate();wss.close();
     await new Promise<void>(resolve=>central.close(()=>resolve()));fallback.closeAllConnections();await new Promise<void>(resolve=>fallback.close(()=>resolve()));
     processor.close();remote.close();process.env=environment;fs.rmSync(directory,{recursive:true,force:true});
   }

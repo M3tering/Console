@@ -155,6 +155,14 @@ export class OperationJournal {
     this.db.prepare('INSERT INTO agent_replays(id,target,outcome) VALUES (?,?,?) ON CONFLICT(id,target) DO UPDATE SET outcome=excluded.outcome')
       .run(outcome.id,target,JSON.stringify(outcome));
   }
+  replayCount(target:Owner):number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM agent_replays WHERE target=?').get(target) as {n:number}).n;
+  }
+  nextReplay(target:Owner):Outcome | undefined {
+    const row = this.db.prepare('SELECT outcome FROM agent_replays WHERE target=? ORDER BY rowid LIMIT 1')
+      .get(target) as {outcome:string} | undefined;
+    return row && JSON.parse(row.outcome) as Outcome;
+  }
   replays(target:Owner):Outcome[] {return (this.db.prepare('SELECT outcome FROM agent_replays WHERE target=? ORDER BY rowid').all(target) as Array<{outcome:string}>).map(row=>JSON.parse(row.outcome) as Outcome);}
   /** Remove settled history so the journal never reaches its capacity: reports whose reply went out or
    * was replaced, received before the cutoff. Never removed: anything still in progress or uncertain,

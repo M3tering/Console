@@ -18,3 +18,13 @@ test('lifecycle hooks remain awaited and propagate failures to startup', async (
   extensions.push({ onAfterInit: () => { throw new Error('invalid cron'); } });
   await expect(runHook('onAfterInit')).rejects.toThrow('onAfterInit');
 });
+test('a slow transport or an archival hook cannot block other action transports', async () => {
+  let release!: () => void;
+  const slow = new Promise<void>(r => { release = r; });
+  const a = jest.fn(() => slow), b = jest.fn(async () => {});
+  extensions.push({onTransactionDistribution: () => slow}, {publishActions: a, onTransactionDistribution: a},
+    {publishActions: b, onTransactionDistribution: b});
+  const task = notifyHook('onTransactionDistribution', 1, {} as any, []);
+  expect(a).toHaveBeenCalledTimes(1); expect(b).toHaveBeenCalledTimes(1);
+  release(); await task;
+});
