@@ -38,11 +38,12 @@ esac
 });
 
 // Central role is chosen from .env; shares the same isolated Docker adapter.
-function runCentral(environment:string, existingDb=false) {
+function runCentral(environment:string, existingDb=false, overrides:string[] = []) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-central-'));
   try {
     for(const file of ['auto-compose.sh','compose.yaml','compose.central.yaml','compose.external-tls.yaml'])fs.copyFileSync(file,path.join(dir,file));
     fs.writeFileSync(path.join(dir,'.env'),environment);
+    for (const file of overrides) fs.writeFileSync(path.join(dir, file), 'services: {}\n');
     fs.mkdirSync(path.join(dir,'.data'));if(existingDb)fs.writeFileSync(path.join(dir,'.data','central.db'),'db');
     const log=path.join(dir,'calls');fs.writeFileSync(log,'');
     fs.writeFileSync(path.join(dir,'docker'),`#!/bin/bash
@@ -50,7 +51,7 @@ printf '%s|%s\\n' "$*" "$CONSOLE_IMAGE" >> "$DEPLOY_LOG"
 case "$*" in *'ps -q console'*) echo new-container ;; esac
 `,{mode:0o755});
     const run=spawnSync('bash',['auto-compose.sh','--project-name','central'],{cwd:dir,encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,DEPLOY_LOG:log}});
-    return {run,calls:fs.readFileSync(log,'utf8')};
+    return {run,calls:fs.readFileSync(log,'utf8'),environment:fs.readFileSync(path.join(dir,'.env'),'utf8')};
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 }
 test('central role deploys console and TLS proxy from the central compose file', () => {
@@ -388,4 +389,47 @@ test('external TLS keeps the bundled proxy off and records both Compose files', 
   expect(run.status).toBe(0);
   expect(calls).toContain('-f compose.central.yaml -f compose.external-tls.yaml');
   expect(calls).not.toContain('up --detach tls-proxy');
+});
+
+test('central preserves operator overrides in order when switching the base file', () => {
+  const overrides = ['compose.waku-edge.yaml', 'metrics & logs.yaml'];
+  const settings = 'CONSOLE_ROLE=central\nCENTRAL_DOMAIN=console.example.test\nCENTRAL_EXTERNAL_TLS=true\n';
+  const original = 'compose.yaml:./compose.external-tls.yaml:' + overrides.join(':');
+  const deployed = runCentral(settings + 'COMPOSE_FILE=' + original + '\n', true, overrides);
+  expect(deployed.run.status).toBe(0);
+  expect(deployed.calls).toContain('-f compose.central.yaml -f compose.external-tls.yaml -f compose.waku-edge.yaml -f metrics & logs.yaml config --quiet');
+  expect(deployed.environment.split('\n')).toContain('COMPOSE_FILE=compose.central.yaml:compose.external-tls.yaml:' + overrides.join(':'));
+});
+
+test('a missing operator override stops deployment before changing services or settings', () => {
+  const environment = 'CONSOLE_ROLE=central\nCENTRAL_DOMAIN=console.example.test\nCOMPOSE_FILE=compose.central.yaml:missing.yaml\n';
+  const deployed = runCentral(environment, true);
+  expect(deployed.run.status).toBe(2);
+  expect(deployed.run.stderr).toContain('Cannot read configured Compose override: missing.yaml');
+  expect(deployed.calls).not.toMatch(/pull |stop |rm --force|up --detach/);
+  expect(deployed.environment).toBe(environment);
+});
+
+test('the pending command lists from the finalized nonce even when the head has advanced', async () => {
+  const nonce = jest.fn(async (_id: number, options?: {blockTag: string}) => options?.blockTag === 'finalized' ? 2 : 3);
+  const readings = jest.fn((_id: number, confirmed: number) => [{nonce: 2}, {nonce: 3}].filter(row => row.nonce > confirmed));
+  const log = jest.fn();
+  const exit = jest.fn();
+  class Database {
+    prepare(sql: string) {
+      return {all: sql.includes('FROM meters') ? () => [{tokenId: 7, devEui: 'meter7'}] : readings};
+    }
+  }
+  const modules = {
+    'better-sqlite3': Database,
+    ethers: {JsonRpcProvider: class {destroy() {}}, Contract: class {nonce = nonce;}}
+  };
+  await require('node:vm').runInNewContext(fs.readFileSync('scripts/prover-pending.cjs', 'utf8'), {
+    require: (name: keyof typeof modules) => modules[name],
+    process: {env: {PROVER_PENDING_SHOW: '0'}, exit}, console: {log, error: log}
+  });
+  expect(nonce).toHaveBeenCalledWith(7, {blockTag: 'finalized'});
+  expect(readings).toHaveBeenCalledWith(7, 2);
+  expect(log).toHaveBeenCalledWith('1 reading(s) pending for the prover in total.');
+  expect(exit).toHaveBeenCalledWith(0);
 });

@@ -15,9 +15,9 @@
       if (!response.ok) return;
       const s = await response.json(), gateway = s.role === 'gateway';
       set('scope', s.scope || '');
-      set('badge', gateway ? 'Central publishes' : `${s.pendingCount} pending`);
+      set('badge', gateway ? 'Central publishes' : s.pendingCount === null ? 'Pending count unavailable' : `${s.pendingCount} pending`);
       set('pending-label', gateway ? 'Readings kept here' : 'Waiting to publish');
-      set('pending', String(gateway ? s.recordCount : s.pendingCount));
+      set('pending', String(gateway ? s.recordCount : s.pendingCount ?? 'Unavailable'));
       set('uncertain', s.uncertainCount ? `${s.uncertainCount} with an uncertain outcome (not resent automatically)` : '');
       set('last', s.lastPublishTime ? new Date(s.lastPublishTime).toLocaleString() : 'Never');
       set('last-status', s.lastPublishStatus ? (s.lastPublishStatus === 'success' ? 'Published successfully' : 'Publish failed') : '');

@@ -12,7 +12,7 @@ if ((process.env.CONSOLE_ROLE || '') === 'gateway')
   let total = 0;
   for (const m of db.prepare('SELECT tokenId, devEui FROM meters ORDER BY tokenId').all()) {
     let confirmed;
-    try { confirmed = Number(await rollup.nonce(m.tokenId)); }
+    try { confirmed = Number(await rollup.nonce(m.tokenId, { blockTag: 'finalized' })); }
     catch (e) { console.log('meter ' + m.tokenId + ' (' + m.devEui + '): could not read its confirmed nonce on-chain (' + (e.shortMessage || e.message) + ')'); continue; }
     const rows = db.prepare('SELECT nonce, receivedAt, raw FROM transactions WHERE identifier = ? AND nonce > ? ORDER BY nonce').all(m.tokenId, confirmed);
     total += rows.length;
