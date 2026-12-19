@@ -40,7 +40,12 @@ export default function setupDatabase(databaseName = "m3tering.db") {
     target TEXT NOT NULL, identifier INTEGER NOT NULL, nonce INTEGER NOT NULL, raw TEXT NOT NULL,
     PRIMARY KEY(target, identifier, nonce));
     CREATE TABLE IF NOT EXISTS gateway_reply_checkpoints (
-    identifier INTEGER PRIMARY KEY, nonce INTEGER NOT NULL, receivedAt INTEGER NOT NULL, raw TEXT NOT NULL);`);
+    identifier INTEGER PRIMARY KEY, nonce INTEGER NOT NULL, receivedAt INTEGER NOT NULL, raw TEXT NOT NULL);
+    -- Lookups by meter. Without these every per-meter prune, history read and DevEUI lookup
+    -- scanned the whole table, which grows with every reading central keeps.
+    CREATE INDEX IF NOT EXISTS transactions_by_meter ON transactions(identifier, nonce);
+    CREATE INDEX IF NOT EXISTS meters_by_token ON meters(tokenId);
+    CREATE INDEX IF NOT EXISTS meters_by_deveui ON meters(devEui);`);
   prepareQueries();
 }
 
@@ -373,7 +378,8 @@ export function pruneTransactionsBefore(nonce: number, meterNumber: number) {
     const result = db
       .prepare(`DELETE FROM transactions WHERE identifier = ? AND nonce < ?`)
       .run(meterNumber, nonce);
-    logger.info(
+    // Runs for every meter on each catch-up pass; only report actual deletions.
+    if (result.changes) logger.info(
       `Pruned ${result.changes} transactions for meter ${meterNumber} with nonce < ${nonce}`
     );
   } catch (err: any) {
@@ -386,7 +392,8 @@ export function pruneTransactionsAfter(nonce: number, meterNumber: number) {
     const result = db
       .prepare(`DELETE FROM transactions WHERE identifier = ? AND nonce > ?`)
       .run(meterNumber, nonce);
-    logger.info(
+    // Runs for every meter on each catch-up pass; only report actual deletions.
+    if (result.changes) logger.info(
       `Pruned ${result.changes} transactions for meter ${meterNumber} with nonce > ${nonce}`
     );
   } catch (err: any) {

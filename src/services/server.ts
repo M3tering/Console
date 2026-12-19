@@ -59,7 +59,9 @@ app.use(requireSameOrigin);
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); next(); });
 app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
 app.use(express.json());
-app.use(express.static('./src/public'));
+// Scripts, styles and images are not secret. Let the browser keep them and revalidate each load
+// (a small 304 when unchanged) instead of downloading ~0.5 MB again; access checks still run first.
+app.use(express.static('./src/public', { setHeaders: res => res.setHeader('Cache-Control', 'private, no-cache') }));
 app.use(express.urlencoded({ extended: true }));
 
 app.get('/', async (req: Request, res: Response, next) => {
@@ -86,8 +88,8 @@ app.get('/api/apps/:moduleId/status', async (req: Request, res: Response, next) 
       if (!target) { res.status(404).json({ error: 'That gateway is no longer available.' }); return; }
       if (target.gateway) {
         context.gateway = target.gateway;
-        context.gatewayName = central.identities.gateways().find(g => g.id === target.gateway)?.name;
-        context.devEuis = central.identities.devices().filter(d => d.gateway === target.gateway).map(d => d.devEui);
+        context.gatewayName = central.identities.gateway(target.gateway)?.name;
+        context.devEuis = central.identities.devicesFor(target.gateway);
       }
     }
     res.json(await ext.getStatusData(context));

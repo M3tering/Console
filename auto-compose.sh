@@ -98,7 +98,7 @@ case "$role" in
     require_chirpstack
     if ! has_credential && [[ -z "$(env_value AGENT_ENROLLMENT_TOKEN)" ]]; then
       echo 'This gateway is not enrolled yet. On central open Gateways, add this gateway, and paste its' >&2
-      echo 'AGENT_ENROLLMENT_TOKEN=... line into .env. The token expires after ten minutes.' >&2; exit 2
+      echo 'AGENT_ENROLLMENT_TOKEN=... line into .env. The token expires after 30 minutes.' >&2; exit 2
     fi ;;
   *) echo 'CONSOLE_ROLE in .env must be standalone, central or gateway.' >&2; exit 2 ;;
 esac
@@ -268,6 +268,7 @@ if [[ -n "$old_id" && "$old_id" != "$new_id" && -z "$(docker ps -aq --filter "an
 fi
 if [[ "$role" == central && "$external_tls" == false ]]; then
   # TLS proxy (Caddy) publishes the loopback-only Console on ports 80/443.
+  CADDYFILE_REVISION=$(sha256sum deploy/Caddyfile 2>/dev/null | cut -c1-16) && export CADDYFILE_REVISION
   "${compose[@]}" up --detach tls-proxy || { echo 'Console is running, but the TLS proxy failed to start; check ports 80/443.' >&2; exit 1; }
 fi
 "${compose[@]}" ps

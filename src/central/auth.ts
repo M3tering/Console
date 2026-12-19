@@ -13,12 +13,19 @@ const validUsername = /^[A-Za-z0-9_.@-]{1,100}$/;
 /** Bounded fixed-window limiter. Uses the socket peer, never untrusted XFF. */
 export class RateLimit {
   private entries = new Map<string, { until: number; count: number }>();
+  private nextSweep = 0;
   constructor(private limit: number, private windowMs: number, private maxKeys = 10000, private now: () => number = Date.now) {}
   allow(key: string): boolean {
     const now = this.now();
     const found = this.entries.get(key);
     if (found && found.until > now) return ++found.count <= this.limit;
-    for (const [id, entry] of this.entries) if (entry.until <= now) this.entries.delete(id);
+    // Sweep expired entries once per window (or when full), not on every new key:
+    // with many keys, a sweep per key made each request cost time proportional to all keys.
+    if (now >= this.nextSweep || this.entries.size >= this.maxKeys) {
+      for (const [id, entry] of this.entries) if (entry.until <= now) this.entries.delete(id);
+      this.nextSweep = now + this.windowMs;
+    }
+    if (found) this.entries.delete(key);
     if (this.entries.size >= this.maxKeys) return false;
     this.entries.set(key, { until: now + this.windowMs, count: 1 });
     return true;

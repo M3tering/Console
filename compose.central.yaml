@@ -34,6 +34,9 @@ services:
     environment:
       CENTRAL_DOMAIN: ${CENTRAL_DOMAIN:?Set a DNS name for central TLS}
       CONSOLE_PORT: ${PORT:-3000}
+      # Set by ./auto-compose.sh from the Caddyfile's contents: a changed Caddyfile recreates
+      # the proxy (a bind-mounted file replaced by git pull is otherwise not seen by it).
+      CADDYFILE_REVISION: ${CADDYFILE_REVISION:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - console_tls_data:/data
