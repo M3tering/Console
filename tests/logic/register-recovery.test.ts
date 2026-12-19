@@ -1,6 +1,8 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { encodeRegister, parseRegister } from '../../src/lib/protocol/register';
 import { collectRegister, rebroadcastRegisters } from '../../src/lib/register-publisher';
+import Database from 'better-sqlite3';
+import { enqueue } from '../../src/services/grpc';
 import { handleMessage } from '../../src/services/mqtt';
 import { rollup } from '../../src/services/contracts';
 import { notifyHook } from '../../src/lib/utils';
@@ -50,15 +52,13 @@ afterEach(() => {
   else process.env.METER_FORMAT = previous;
 });
 
-test('first contact resolves ID zero, replies on FPort 2 and survives a Console restart', async () => {
+test('first contact resolves ID zero without echoing a request, signed recovery survives restart', async () => {
   const sink = jest.fn();
   const boot = payload(0n, true);
   expect(boot).toHaveLength(105);
   await handleMessage(uplink(boot), sink);
   expect(rollup.m3terId).toHaveBeenCalledWith(keyHex);
-  expect(sink).toHaveBeenCalledWith({
-    devEui, fPort: 2, confirmed: false, bytes: [...Buffer.alloc(8), ...key],
-  });
+  expect(sink).not.toHaveBeenCalled();
   expect(pendingRegisters()).toHaveLength(0);
   expect(notifyHook).not.toHaveBeenCalledWith('onRegister', expect.anything());
 
@@ -67,26 +67,60 @@ test('first contact resolves ID zero, replies on FPort 2 and survives a Console 
   const reading = payload(max);
   await handleMessage(uplink(reading), sink);
   expect(notifyHook).toHaveBeenCalledWith('onRegister', {m3ter_id: 0, message: reading.toString('hex')});
-  expect(sink).toHaveBeenCalledTimes(1);
+  expect(sink).not.toHaveBeenCalled();
   await handleMessage(uplink(payload(0n)), sink);
   expect(rollup.m3terId).toHaveBeenCalledTimes(1);
-  expect(sink).toHaveBeenCalledTimes(2);
-  const bytes = sink.mock.calls[1][0].bytes;
-  expect(Buffer.from(bytes).readBigUInt64BE()).toBe(max);
+  expect(sink).toHaveBeenCalledTimes(1);
+  expect(sink).toHaveBeenCalledWith({devEui, fPort: 4, confirmed: false, bytes: [...reading]});
+  const bytes = sink.mock.calls[0][0].bytes;
+  expect(ed25519.verify(Buffer.from(bytes.slice(9)), Buffer.from(bytes.slice(0, 9)), key)).toBe(true);
   expect(describeReply(bytes)).toBe('register recovery=' + max + 'mWh');
   expect(pendingRegisters()).toHaveLength(1);
 });
 
-test('nonzero first contact relays only the portable payload and recovers a higher chain total after pruning', async () => {
+test('settled evidence survives restart without rebroadcast and higher evidence replaces it', async () => {
   const raw = Buffer.concat([payload(23n, true), Buffer.from('telemetry')]);
   expect(parseRegister(raw).payload).toEqual(payload(23n));
   expect(await collectRegister(raw, devEui)).toBeUndefined();
   expect(pendingRegisters()[0].message).toBe(payload(23n).toString('hex'));
-  (rollup.account as jest.Mock).mockResolvedValue(max);
-  expect((await collectRegister(payload(0n), devEui))!.readBigUInt64BE()).toBe(max);
+  (rollup.account as jest.Mock).mockResolvedValue(23n);
   await rebroadcastRegisters();
+  setupDatabase(name);
+  await collectRegister(payload(22n), devEui);
+  await collectRegister(payload(23n), devEui);
   expect(pendingRegisters()).toHaveLength(0);
-  expect((await collectRegister(payload(0n), devEui))!.readBigUInt64BE()).toBe(max);
+  await handleMessage(uplink(payload(0n)), undefined);
+  expect(enqueue).toHaveBeenCalledWith(devEui, [...payload(23n)], 4);
+  expect(pendingRegisters()).toHaveLength(0);
+  await collectRegister(payload(24n), devEui);
+  expect(pendingRegisters()).toHaveLength(1);
+  expect(await collectRegister(payload(0n), devEui)).toEqual(payload(24n));
+});
+
+test('a higher onchain total cannot be synthesized from a lower signed reading', async () => {
+  const sink = jest.fn();
+  (rollup.account as jest.Mock).mockResolvedValue(max);
+  await handleMessage(uplink(payload(0n, true)), sink);
+  await collectRegister(payload(23n), devEui);
+  await handleMessage(uplink(payload(0n)), sink);
+  await rebroadcastRegisters();
+  await handleMessage(uplink(payload(0n)), sink);
+  expect(sink).not.toHaveBeenCalled();
+  await collectRegister(payload(max), devEui);
+  await handleMessage(uplink(payload(0n)), sink);
+  expect(sink).toHaveBeenCalledTimes(1);
+  expect(sink.mock.calls[0][0].bytes).toEqual([...payload(max)]);
+});
+
+test('existing pending rows remain recoverable after upgrading SQLite', async () => {
+  deleteDatabase(name);
+  const db = new Database('./.data/' + name);
+  db.exec('CREATE TABLE registers (identifier INTEGER, signer TEXT, raw TEXT, PRIMARY KEY(identifier,signer))');
+  db.prepare('INSERT INTO registers VALUES (0,?,?)').run(keyHex, payload(11n).toString('hex'));
+  db.close();
+  setupDatabase(name);
+  expect(pendingRegisters()).toHaveLength(1);
+  expect(await collectRegister(payload(0n, true), devEui)).toEqual(payload(11n));
 });
 
 test('only signed data for the current key can seed recovery', async () => {
@@ -120,13 +154,13 @@ test('RPC failure sends no guess and a retry observes a concurrent higher readin
     return 345n;
   });
   await handleMessage(uplink(payload(0n)), sink);
-  expect(Buffer.from(sink.mock.calls[0][0].bytes).readBigUInt64BE()).toBe(12345n);
+  expect(Buffer.from(sink.mock.calls[0][0].bytes)).toEqual(payload(12345n));
 });
 
 test('ignore another signer and reject corrupt local evidence', async () => {
   const raw = payload(max);
   recordRegister({m3ter_id: 0, message: raw.toString('hex')}, '0x' + '23'.repeat(32));
-  expect((await collectRegister(payload(0n, true), devEui))!.readBigUInt64BE()).toBe(0n);
+  expect(await collectRegister(payload(0n, true), devEui)).toBeUndefined();
   raw[10] ^= 1;
   recordRegister({m3ter_id: 0, message: raw.toString('hex')}, keyHex);
   await expect(collectRegister(payload(0n), devEui)).rejects.toThrow('Invalid register signature');

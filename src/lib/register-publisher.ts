@@ -1,35 +1,33 @@
 import cron from 'node-cron';
 import { contractsReady, rollup } from '../services/contracts';
 import {
-  getMeterByDevEui, pendingRegister, pendingRegisters, recordRegister,
+  getMeterByDevEui, latestSignedRegister, pendingRegisters, recordRegister,
   registerDeviceId, rememberRegisterDevice, retireRegister,
 } from '../store/sqlite';
 import { notifyHook } from './utils';
-import { parseRegister, verifyRegister } from './protocol/register';
+import { parseRegister, PAYLOAD_BYTES, verifyRegister } from './protocol/register';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('[registers]');
 
-function pendingTotal(id: number, key: string): bigint {
-  const raw = pendingRegister(id, key);
-  if (!raw) return 0n;
-  // A bad local value must never seed the next meter signature.
-  const { message, signature } = parseRegister(Buffer.from(raw, 'hex'));
-  return verifyRegister(message, signature, Buffer.from(key.slice(2), 'hex'));
-}
-
-// FPort 2 recovery reply: uint64 BE mWh followed by the receiving meter's key.
-// The device checks the key and accepts this only while awaiting recovery.
-async function recoveryReply(id: number, key: string): Promise<Buffer> {
-  const before = pendingTotal(id, key);
-  const chain: bigint = await rollup.account(id);
+// The Rollup supplies a lower bound, never a replacement for signed evidence.
+// Read SQLite last so reports arriving during the RPC are included.
+async function recoveryReply(id: number, key: string): Promise<Buffer | undefined> {
+  const minimum: bigint = await rollup.account(id);
   if (await rollup.publicKey(id) !== key) throw new Error('Register key changed during recovery');
-  // Pruning or a higher uplink may have raced the RPC.
-  const after = pendingTotal(id, key);
-  const reply = Buffer.alloc(40);
-  reply.writeBigUInt64BE([before, chain, after].reduce((a, b) => a > b ? a : b));
-  Buffer.from(key.slice(2), 'hex').copy(reply, 8);
-  return reply;
+  const raw = latestSignedRegister(id, key);
+  if (raw === undefined) {
+    log.warn('No signed recovery checkpoint for meter ' + id);
+    return;
+  }
+  if (raw.length !== 2 * PAYLOAD_BYTES) throw new Error('Malformed register checkpoint');
+  const { message, signature, payload } = parseRegister(Buffer.from(raw, 'hex'));
+  const total = verifyRegister(message, signature, Buffer.from(key.slice(2), 'hex'));
+  if (total === 0n || total < minimum) {
+    log.warn('No current signed recovery checkpoint for meter ' + id);
+    return;
+  }
+  return payload;
 }
 
 export async function collectRegister(data: Buffer, devEui: string, suppliedId?: number): Promise<Buffer | undefined> {

@@ -70,7 +70,7 @@ export function stopUplinks(): void {
   collectorClient?.end(true); collectorClient = undefined;
 }
 
-const chirpstackSink: DownlinkSink = decision => enqueue(decision.devEui, decision.bytes);
+const chirpstackSink: DownlinkSink = decision => enqueue(decision.devEui, decision.bytes, decision.fPort);
 
 export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirpstackSink): Promise<void> {
   let devEui: string | undefined;
@@ -88,7 +88,8 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     if (process.env.METER_FORMAT === '0' && !managedBilling.getStore()) {
       const { collectRegister } = await import('../lib/register-publisher');
       const reply = await collectRegister(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
-      if (reply) await downlink({ devEui: devEui!, fPort: 2, confirmed: false, bytes: Array.from(reply) });
+      // Never send a format-zero reading to the legacy FPort 2 command handler.
+      if (reply) await downlink({ devEui: devEui!, fPort: 4, confirmed: false, bytes: Array.from(reply) });
       return;
     }
     log.info(`Report received: ${describeReport(message)}`);

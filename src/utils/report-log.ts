@@ -36,7 +36,7 @@ export function describeReport(event: Uplink): string {
 
 /** State reply: is_on(1) [nonce(4)] latitude(f32) longitude(f32). */
 export function describeReply(bytes: number[]): string {
-  if (bytes.length === 40) return `register recovery=${Buffer.from(bytes).readBigUInt64BE()}mWh`;
+  if (bytes.length === 73) return `register recovery=${Buffer.from(bytes).readBigUInt64BE(1)}mWh`;
   const buf = Buffer.from(bytes), parts = [`state=${buf[0] === 1 ? 'ON' : buf[0] === 0 ? 'OFF' : `?(${buf[0]})`}`];
   if (buf.length === 13) parts.push(`nonce=${buf.readUInt32BE(1)}`);
   if (buf.length === 9 || buf.length === 13) {

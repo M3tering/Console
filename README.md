@@ -18,19 +18,25 @@ first use   payload | public key (optional, 32 bytes)      105 bytes with key
 
 ### Discovery and reboot recovery
 
-The standalone ChirpStack adapter uses FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves the active ID with `m3terId(key)`, checks `publicKey(id)` and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key.
+The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves the active ID with `m3terId(key)`, checks `publicKey(id)` and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key.
 
 For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
 
-A meter that lost its register can sign a zero total and append its key. Console treats zero as a recovery request. It never publishes it or resets the account. Console reads the current Rollup account and rechecks the highest pending signed reading for that ID and active key. It sends the greater total back, even if both are zero. An RPC or verification failure produces no reply. Retry the request in that case.
+A meter that lost its register signs a zero total and can append its key for discovery. Console never publishes a zero request. It returns the meter’s own highest signed reading for the active key, byte for byte. The Rollup account is a lower bound. If the record is missing, invalid, zero or behind the chain, or the RPC fails, Console sends no reply. A chain total alone cannot reconstruct a signature. A factory-new meter must initialize its register locally.
 
 ```text
-FPort 2 recovery reply     cumulative mWh (uint64 BE) | public key     40 bytes
+FPort 2 uplink      signed zero request [ | public key ]
+FPort 4 downlink    0x00 | cumulative mWh (uint64 BE) | Ed25519 signature
+                    <------------------ 73 bytes --------------------->
 ```
 
-This reply format is local to the adapter. Firmware should accept it only over an authenticated, replay-protected downlink from a trusted Console, while waiting for recovery, and only if the echoed key matches. The key helps detect misrouting. It does not authenticate the reply. Never lower a surviving register or add the recovered total to it. Persist the greater value before resuming accumulation. A false high reply could cause a meter to sign an irreversible overstatement. Energy lost before any surviving copy recorded it cannot be recovered.
+Use a LoRaWAN data rate that can carry the full reply. Route FPort 4 directly to the [meter recovery handler](firmware/register_recovery.h). Keep it separate from FPort 2 control commands, where a leading zero can switch the isolator off. Older unsigned replies are incompatible.
 
-SQLite retains the highest pending total per ID and signing key. Configured transports publish concurrently. The scheduled job rebroadcasts until the finalized onchain register catches up.
+Call `m3ter_recover` only during recovery, with the meter’s locally provisioned key, its Ed25519 verification function (1 for success), and a callback that durably stores an absolute uint64 mWh total. Initialize the state with the highest surviving local total. Serialize recovery with normal metering. The handler checks the port, length, format and signature, rejects zero and rollback, and ends recovery only after persistence succeeds. Never take a verification key from the downlink. The [host test](tests/firmware/check.sh) uses a C99 compiler, OpenSSL development headers and Node.js. Device integration and nonvolatile storage are firmware responsibilities.
+
+A valid signature proves origin. It cannot prove freshness if all local state was lost. Keep transport replay protection enabled. A relay could still withhold the newest reading or replay an older signed total, causing undercounting. Do not treat silence as permission to reset.
+
+SQLite retains one highest signed payload per meter and signing key, including after finalization. Only unsettled readings are scheduled for rebroadcast. Existing pending rows migrate automatically. A previously deleted reading must be supplied again from a surviving signed copy.
 
 Use a separate standalone instance for format zero. Managed billing, power control and the legacy dashboard still use the existing format. Leave `METER_FORMAT` unset for existing deployments.
 
