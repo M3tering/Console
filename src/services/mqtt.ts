@@ -87,7 +87,8 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     log = createMeterLogger({ devEui });
     if (process.env.METER_FORMAT === '0' && !managedBilling.getStore()) {
       const { collectRegister } = await import('../lib/register-publisher');
-      await collectRegister(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
+      const reply = await collectRegister(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
+      if (reply) await downlink({ devEui: devEui!, fPort: 2, confirmed: false, bytes: Array.from(reply) });
       return;
     }
     log.info(`Report received: ${describeReport(message)}`);

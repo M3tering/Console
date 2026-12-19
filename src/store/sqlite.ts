@@ -36,7 +36,9 @@ export default function setupDatabase(databaseName = "m3tering.db") {
 
   db.exec(`CREATE TABLE IF NOT EXISTS registers (
     identifier INTEGER NOT NULL, signer TEXT NOT NULL, raw TEXT NOT NULL,
-    PRIMARY KEY(identifier,signer))`);
+    PRIMARY KEY(identifier,signer));
+    CREATE TABLE IF NOT EXISTS register_devices (
+      devEui TEXT PRIMARY KEY COLLATE NOCASE, identifier INTEGER NOT NULL)`);
   initializeTransactionsTable();
   initializeMetersTable();
   db.exec(`CREATE TABLE IF NOT EXISTS gateway_history_receipts (
@@ -398,6 +400,24 @@ export function pruneTransactionsAfter(nonce: number, meterNumber: number) {
 }
 
 type Reading = import('../types').BatchTransactionPayload;
+
+// Keep format-zero routing independent of the legacy nonce and billing records.
+export function registerDeviceId(devEui: string): number | undefined {
+  return db.prepare('SELECT identifier FROM register_devices WHERE devEui=?')
+    .pluck().get(devEui) as number | undefined;
+}
+
+export function rememberRegisterDevice(devEui: string, id: number) {
+  // Concurrent first reports cannot silently replace an established binding.
+  const result = db.prepare('INSERT INTO register_devices VALUES (?, ?) ON CONFLICT(devEui) DO NOTHING')
+    .run(devEui, id);
+  if (!result.changes && registerDeviceId(devEui) !== id) throw new Error('Conflicting register device ID');
+}
+
+export function pendingRegister(id: number, signer: string): string | undefined {
+  return db.prepare('SELECT raw FROM registers WHERE identifier=? AND signer=?')
+    .pluck().get(id, signer) as string | undefined;
+}
 
 // Fixed-width big-endian hex sorts in unsigned register order, even beyond
 // SQLite's signed 64-bit integer limit. Keep rotations independent.

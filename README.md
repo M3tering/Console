@@ -6,11 +6,33 @@ A modular, extensible service console for providers on the M3tering protocol. Fe
 
 The standalone MQTT collector can publish cumulative energy reports. Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
 
-The [signed message](src/lib/protocol/register.ts) is exactly nine bytes. Sign the format byte `00` and the unsigned big-endian uint64 cumulative mWh total with Ed25519. The meter ID is a routing hint. The registered key authenticates the reading. [Shared test vector](tests/register.json)
+### Portable payload
 
-The standalone adapter accepts message, signature and optional telemetry on FPort 2. Supply `m3ter_id` on the uplink object or use a previously mapped device EUI. Only the authenticated message and signature enter the relay queue. SQLite retains the highest total per meter and signing key, including values above JavaScript's safe integer range. The configured transports publish concurrently. The scheduled job rebroadcasts until the finalized on-chain register catches up.
+The [format-zero payload](src/lib/protocol/register.ts) is 73 bytes. Ed25519 signs the first nine raw bytes, including the format prefix. Append the 64-byte signature in wire order. Every relay can carry this same payload inside its own envelope. Meter IDs and extensions are routing hints outside the signature. See the [shared test vector](tests/register.json).
 
-This is a collection and publishing path. It leaves the managed billing, control downlinks and legacy dashboard on their existing format. Use a separate standalone instance for format zero. Avoid sending cumulative readings into incremental billing. Leave `METER_FORMAT` unset for existing deployments.
+```text
+message     0x00 | cumulative mWh (uint64, big-endian)       9 bytes
+payload     message | Ed25519 signature                     73 bytes
+first use   payload | public key (optional, 32 bytes)      105 bytes with key
+```
+
+### Discovery and reboot recovery
+
+The standalone ChirpStack adapter uses FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves the active ID with `m3terId(key)`, checks `publicKey(id)` and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key.
+
+For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
+
+A meter that lost its register can sign a zero total and append its key. Console treats zero as a recovery request. It never publishes it or resets the account. Console reads the current Rollup account and rechecks the highest pending signed reading for that ID and active key. It sends the greater total back, even if both are zero. An RPC or verification failure produces no reply. Retry the request in that case.
+
+```text
+FPort 2 recovery reply     cumulative mWh (uint64 BE) | public key     40 bytes
+```
+
+This reply format is local to the adapter. Firmware should accept it only over an authenticated, replay-protected downlink from a trusted Console, while waiting for recovery, and only if the echoed key matches. The key helps detect misrouting. It does not authenticate the reply. Never lower a surviving register or add the recovered total to it. Persist the greater value before resuming accumulation. A false high reply could cause a meter to sign an irreversible overstatement. Energy lost before any surviving copy recorded it cannot be recovered.
+
+SQLite retains the highest pending total per ID and signing key. Configured transports publish concurrently. The scheduled job rebroadcasts until the finalized onchain register catches up.
+
+Use a separate standalone instance for format zero. Managed billing, power control and the legacy dashboard still use the existing format. Leave `METER_FORMAT` unset for existing deployments.
 
 ## Pre-setup
 

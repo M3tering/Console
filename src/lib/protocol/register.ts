@@ -1,9 +1,19 @@
 import { ed25519 } from '@noble/curves/ed25519';
 
-// Only these nine bytes are protocol data. Relays choose how to transport
-// signatures, device identity and any additional telemetry.
+// The portable payload is the signed message followed by its Ed25519 signature.
 export const REGISTER_FORMAT = 0;
 export const MESSAGE_BYTES = 9;
+export const PAYLOAD_BYTES = MESSAGE_BYTES + 64;
+
+export function parseRegister(data: Buffer) {
+  if (data.length < PAYLOAD_BYTES) throw new Error('Truncated register payload');
+  const message = data.subarray(0, MESSAGE_BYTES);
+  return {
+    message, signature: data.subarray(MESSAGE_BYTES, PAYLOAD_BYTES),
+    payload: data.subarray(0, PAYLOAD_BYTES), extra: data.subarray(PAYLOAD_BYTES),
+    total: decodeRegister(message),
+  };
+}
 
 export function encodeRegister(totalMWh: bigint): Buffer {
   const message = Buffer.alloc(MESSAGE_BYTES);
@@ -21,7 +31,7 @@ export function decodeRegister(message: Buffer): bigint {
 
 export function verifyRegister(message: Buffer, signature: Buffer, key: Buffer): bigint {
   const total = decodeRegister(message);
-  if (key.length !== 32 || signature.length !== 64 || !ed25519.verify(signature, message, key, { zip215: false })) {
+  if (key.length !== 32 || key.equals(Buffer.alloc(32)) || signature.length !== 64 || !ed25519.verify(signature, message, key, { zip215: false })) {
     throw new Error('Invalid register signature');
   }
   return total;
