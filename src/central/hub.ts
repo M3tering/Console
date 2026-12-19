@@ -3,7 +3,8 @@ import express, { Express } from 'express';
 import WebSocket from 'ws';
 import { registerSocket } from '../services/socket-router';
 import { CentralAuth, RateLimit } from './auth';
-import type { IdentityStore } from './identity-store';
+import { ENROLLMENT_TTL_MS } from './identity-store';
+import type { IdentityStore, GatewayIdentity, GatewayStatus } from './identity-store';
 import { parseMessage, MAX_MESSAGE_BYTES } from './protocol';
 import { parseOperation, serveOperation } from './rpc';
 import type { Decider } from './processor';
@@ -18,7 +19,8 @@ export class GatewayHub {
   private clearRotation(gateway:string):void{const pending=this.rotations.get(gateway);if(pending)clearTimeout(pending.timer);this.rotations.delete(gateway);}
   private connections=new WeakMap<http.IncomingMessage,string>();
   private enrollmentLimit=new RateLimit(5,60000);
-  private upgradeLimit=new RateLimit(30,60000);
+  // Keyed by address: room for a large fleet reconnecting at once (for example after central restarts).
+  private upgradeLimit=new RateLimit(30,60000,500000);
   constructor(readonly identities:IdentityStore,readonly auth:CentralAuth,private processor:()=>Decider,private development=false) {}
   machineRoutes=(app:Express):void=>{
     app.post('/api/agent/enroll',(req,res,next)=>{
@@ -30,6 +32,17 @@ export class GatewayHub {
       res.json(identity);
     });
   };
+  /** What the console UI shows for one gateway. Only called for the gateways on screen. */
+  private view(g:GatewayIdentity){
+    return {...g,online:this.sockets.get(g.id)?.readyState===WebSocket.OPEN,health:this.identities.health(g.id),updates:this.identities.updates(g.id)};
+  }
+  private summary(){
+    let online=0;for(const socket of this.sockets.values())if(socket.readyState===WebSocket.OPEN)online++;
+    return {total:this.identities.countGateways(),online};
+  }
+  private token(gateway:string,actor:string){
+    return {token:this.identities.enrollment(gateway,actor),expiresAt:Date.now()+ENROLLMENT_TTL_MS,lifetimeMs:ENROLLMENT_TTL_MS};
+  }
   mount(app:Express,server:http.Server):void {
     const wss=new WebSocket.Server({noServer:true,maxPayload:MAX_MESSAGE_BYTES,perMessageDeflate:false});
     // Capability negotiation keeps upgraded gateways from sending new RPCs to
@@ -44,7 +57,7 @@ export class GatewayHub {
     wss.on('connection',(socket,req)=>{
       const gateway=this.connections.get(req)!;
       // Replacement of an authenticated session fences the old socket first.
-      this.sockets.get(gateway)?.close(1008,'Session replaced');this.sockets.set(gateway,socket);
+      this.sockets.get(gateway)?.close(1008,'Session replaced');this.sockets.set(gateway,socket);this.identities.setConnected(gateway,true);
       const token=req.headers.authorization!.slice(7);this.identities.acknowledgeRotation(gateway,token);
       const tunnels=new TunnelMux(socket);this.tunnels.set(gateway,tunnels);
       let alive=true;const rate=new RateLimit(512,1000,1);let inFlight=0;
@@ -77,15 +90,31 @@ export class GatewayHub {
           } else if(message.type==='result'){this.identities.recordDownlink(gateway,message.id,message.outcome);socket.send(JSON.stringify({v:1,type:'result-ack',id:message.id,outcome:message.outcome}));}
         }catch{socket.close(1008,'Invalid agent frame');}
       });
-      socket.once('close',()=>{if(this.rotations.get(gateway)?.socket===socket)this.clearRotation(gateway);clearInterval(heartbeat);tunnels.close();if(this.sockets.get(gateway)===socket){this.sockets.delete(gateway);this.tunnels.delete(gateway);}});
+      socket.once('close',()=>{if(this.rotations.get(gateway)?.socket===socket)this.clearRotation(gateway);clearInterval(heartbeat);tunnels.close();if(this.sockets.get(gateway)===socket){this.sockets.delete(gateway);this.tunnels.delete(gateway);this.identities.setConnected(gateway,false);}});
       socket.on('error',()=>socket.terminate());
     });
     server.once('close',()=>{for(const gateway of this.rotations.keys())this.clearRotation(gateway);for(const socket of this.sockets.values())socket.terminate();wss.close();});
-    app.get('/api/gateways',(_req,res)=>res.json({gateways:this.identities.gateways().map(g=>({...g,online:this.sockets.get(g.id)?.readyState===WebSocket.OPEN,health:this.identities.health(g.id),updates:this.identities.updates(g.id)}))}));
+    // One page at a time, so the list stays fast with thousands or millions of gateways.
+    // ?search= matches part of a name or the start of an ID; ?status= active (not revoked),
+    // online, offline, pending (never connected) or revoked.
+    app.get('/api/gateways',(req,res)=>{
+      const text=(value:unknown)=>typeof value==='string'?value:'';
+      const status=text(req.query.status);
+      if(status&&!['active','online','offline','pending','revoked'].includes(status)){res.status(400).json({error:'Status must be active, online, offline, pending or revoked.'});return;}
+      const offset=Number(text(req.query.offset)||0),limit=Number(text(req.query.limit)||50);
+      const page=this.identities.findGateways({search:text(req.query.search),status:(status||undefined) as GatewayStatus|undefined,offset,limit});
+      res.json({gateways:page.gateways.map(g=>this.view(g)),hasMore:page.hasMore,offset:Math.max(0,Math.floor(offset)||0),summary:this.summary()});
+    });
+    app.get('/api/gateways/summary',(_req,res)=>res.json(this.summary()));
+    app.get('/api/gateways/:id',(req,res)=>{
+      const g=this.identities.gateway(req.params.id);
+      if(!g){res.status(404).json({error:'Gateway not found.'});return;}
+      res.json({gateway:this.view(g),summary:this.summary()});
+    });
     app.get('/api/devices/gateways',(_req,res)=>res.json({devices:this.identities.devices()}));
     app.post('/api/devices/:devEui/gateway',(req,res)=>{try{if(req.body?.gateway!==null&&typeof req.body?.gateway!=='string')throw new Error();this.identities.assignDevice(req.params.devEui,req.body.gateway,res.locals.centralUser.id);res.json({devices:this.identities.devices()});}catch{res.status(400).json({error:'Choose an observed device and available gateway, or null to restore discovery.'});}});
     app.post('/api/gateways',(req,res)=>{
-      try{const g=this.identities.createGateway(String(req.body?.name||''),res.locals.centralUser.id);res.status(201).json({...g,token:this.identities.enrollment(g.id,res.locals.centralUser.id)});}
+      try{const g=this.identities.createGateway(String(req.body?.name||''),res.locals.centralUser.id);res.status(201).json({...g,...this.token(g.id,res.locals.centralUser.id)});}
       catch{res.status(400).json({error:'Provide a valid gateway name.'});}
     });
     app.post('/api/gateways/:id/rename',(req,res)=>{
@@ -99,7 +128,7 @@ export class GatewayHub {
     });
     app.post('/api/gateways/:id/revoke',(req,res)=>{this.identities.revoke(req.params.id,res.locals.centralUser.id);this.sockets.get(req.params.id)?.terminate();res.json({revoked:true});});
     app.post('/api/gateways/:id/enrollment',(req,res)=>{
-      try{res.json({token:this.identities.enrollment(req.params.id,res.locals.centralUser.id)});}catch{res.status(409).json({error:'Revoke the previous identity before enrolling again.'});}
+      try{res.json(this.token(req.params.id,res.locals.centralUser.id));}catch{res.status(409).json({error:'Revoke the previous identity before enrolling again.'});}
     });
     app.post('/api/gateways/:id/updates',(req,res)=>{
       const socket=this.sockets.get(req.params.id);if(!socket||socket.readyState!==WebSocket.OPEN){res.status(409).json({error:'Gateway must be online.'});return;}
@@ -122,7 +151,8 @@ export class GatewayHub {
    * Returns null for a gateway that is unknown, deleted or revoked. */
   target(raw:string|null|undefined):{gateway:string|null}|null {
     if(!raw||raw==='central')return {gateway:null};
-    return this.identities.gateways().some(g=>g.id===raw&&!g.revoked)?{gateway:raw}:null;
+    // Indexed lookup: this runs for every ChirpStack request and Terminal connection.
+    const g=this.identities.gateway(raw);return g&&!g.revoked?{gateway:raw}:null;
   }
   /** The target a WebSocket (such as Terminal) asked for in its address: /terminal?gateway=ID. */
   socketTarget(req:http.IncomingMessage):{gateway:string|null}|null {

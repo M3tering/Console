@@ -65,8 +65,16 @@
 .gw-option-text strong{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gw-option-text small{font-size:12px;color:var(--muted)}
 .gw-check{flex:none;color:var(--accent);font-weight:700}
-.gw-menu-foot{padding-top:12px;border-top:1px solid var(--border)}
-.gw-menu-foot .nes-btn{width:100%}
+.gw-menu-foot{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:12px;border-top:1px solid var(--border)}
+.gw-menu-foot .nes-btn{width:100%;min-width:0}
+/* Finding a gateway among many: search boxes, "show more" and the list pager. */
+.gw-search{width:100%;min-width:0;min-height:38px;padding:7px 12px;border:1px solid var(--border);border-radius:var(--small-radius);
+  background:var(--surface);color:var(--text);font:14px var(--font)}
+.gw-search:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+.gw-options{max-height:min(46dvh,420px);overflow:auto;overscroll-behavior:contain}
+.gw-more{display:grid;justify-items:center;margin-top:-6px}
+.gw-more .quiet-button{font:500 13px var(--font);color:var(--accent)}
+.gw-more p{text-align:center}
 .account-menu{right:16px;width:250px;padding:6px}
 .account-menu-head{display:flex;align-items:center;gap:12px;padding:10px 10px 12px;margin-bottom:4px;border-bottom:1px solid var(--border)}
 .account-menu-head div{display:grid;min-width:0}
@@ -119,7 +127,14 @@
 
 #gateway-error{margin-top:14px;color:var(--gw-revoked);font-weight:500}
 #gateway-error:empty{display:none}
-#gateway-dialog .gw-list-title{font-size:15px;margin-top:28px;margin-bottom:12px}
+#gateway-dialog .gw-list-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:28px;margin-bottom:12px}
+#gateway-dialog .gw-list-title{font-size:15px;margin:0}
+.gw-filters{display:flex;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px)}
+.gw-filters .gw-search{max-width:320px}
+.gw-status-filter{min-height:38px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--small-radius);background:var(--surface);color:var(--text);font:14px var(--font)}
+.gw-pager{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:14px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.gw-pager[hidden]{display:none}
+.gw-pager .nes-btn:disabled{opacity:.5;cursor:not-allowed}
 
 #gateway-list{display:grid;gap:14px}
 .gw-card{--gw-state:var(--gw-offline);position:relative;padding:18px 18px 14px 22px;background:var(--surface);
@@ -193,6 +208,7 @@
   .gw-header{padding:18px 16px 14px}
   .gw-add{grid-template-columns:1fr;gap:12px;padding:16px}
   #gateway-create{flex-direction:column}
+  .gw-filters{justify-content:stretch}.gw-filters .gw-search{max-width:none;flex:1}
   .gw-card{padding:16px 14px 12px 18px}
   .gw-card-head{flex-wrap:wrap}
   .gw-tools{width:100%;margin-left:22px}

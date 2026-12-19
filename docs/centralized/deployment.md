@@ -81,7 +81,7 @@ in this directory, never the image.
 
 Log into central, open Manage gateways, create the test gateway, and copy its
 one-time enrollment token into `AGENT_ENROLLMENT_TOKEN` in the gateway's protected
-`.env`. Tokens expire after ten minutes and are single use. Then:
+`.env`. Tokens expire after 30 minutes and are single use. Then:
 
 ```sh
 docker compose -f compose.gateway.yaml pull

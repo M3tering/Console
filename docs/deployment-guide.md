@@ -146,7 +146,7 @@ existing standalone gateway is the usual case: keep its `.env` and add three lin
    git pull
    ./auto-compose.sh
    ```
-   The token works **once** and expires after **10 minutes**. If it expires,
+   The token works **once** and expires after **30 minutes**. If it expires,
    click **New enrollment token** on the gateway's card.
 4. Within a minute the card on central turns green and shows **Online**.
 5. Delete the `AGENT_ENROLLMENT_TOKEN` line from the gateway's `.env`. The script
@@ -259,6 +259,20 @@ seconds while open. **Last publish** covers both the hourly job and **Publish No
 ## Managing gateways on central
 
 Open **Gateways** from the top bar. Each gateway is a card.
+
+Central is built for large fleets (thousands to millions of gateways), so it never
+loads them all at once:
+
+- **Gateway menu** (the switcher in the top bar): type part of a name, or the start
+  of a gateway ID, in **Find a gateway**. Press Enter to pick the first match, or use
+  the arrow keys. The menu shows 50 gateways at a time; **Show more** adds up to 200.
+  To find any others, type more of the name. **New gateway** opens the add form.
+- **Manage gateways**: search by name or ID and filter by status (**Online**,
+  **Offline**, **Waiting to connect**, **Access revoked**). Gateways are listed 25 to
+  a page; use **Previous** and **Next** to move between pages.
+
+The page polls central only for what's on screen: the selected gateway, plus the
+menu or list while it's open.
 
 | Status | Meaning |
 |---|---|
@@ -492,6 +506,7 @@ The full signature and meter key are shortened in the logs; keys and tokens neve
 
 | Symptom | Cause and fix |
 |---|---|
+| Central pages load slowly or time out; log says `The Console was unresponsive for N s (event loop blocked)` | Something kept central's single Node.js thread busy. Update to the latest image first: central's per-minute catch-up of unconfirmed readings used to block it for minutes when many readings were waiting. If it persists, check the server: `free -h` (memory; swapping makes everything slow), `uptime` (load), `docker stats --no-stream` (which container uses the CPU or memory), and `docker ps -a` for leftover containers you no longer use. |
 | `Replace the placeholder values in .env: …` | Template values are still in `.env`. Fill in the named settings. |
 | `Set APPLICATION_ID … UUID` | Copy the application's ID from ChirpStack's Applications page. |
 | `Cannot reach Docker` | Run with `sudo`, or add yourself to the `docker` group and log in again. |

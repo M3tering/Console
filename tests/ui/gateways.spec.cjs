@@ -1,4 +1,5 @@
 const { test,expect }=require('@playwright/test');
+const { serveGateways }=require('./gateway-api.cjs');
 
 // Start a tab on a gateway (main page only, and only before the tab has chosen anything itself).
 const pick=(page,id)=>page.addInitScript(target=>{if(window.top!==window||sessionStorage.getItem('picked'))return;sessionStorage.setItem('picked','1');sessionStorage.setItem('m3tering.console.target',target);},id);
@@ -8,7 +9,7 @@ test('central selector identifies the gateway and exposes uncertainty without se
     {id:'gateway-one',name:'North gateway',online:true,revoked:false,enrolled:true,health:{mqtt:'connected',queueDepth:1,uncertain:3,reconciled:2,superseded:1}},
     {id:'gateway-two',name:'South gateway',online:false,revoked:false,enrolled:true,health:{mqtt:'disconnected',queueDepth:0,uncertain:0,reconciled:0,superseded:0}},
   ];
-  await page.route('**/api/gateways',route=>route.fulfill({json:{gateways}}));
+  await serveGateways(page,()=>gateways);
   await pick(page,'gateway-one');
   await page.goto('/?central=1');
   // Status lives only in the gateway menu: nothing floats over the desktop.
@@ -43,7 +44,7 @@ test('central selector identifies the gateway and exposes uncertainty without se
 
 test('the gateway can be deselected so apps open on the central server',async({page})=>{
   const gateways=[{id:'gateway-one',name:'North gateway',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]}];
-  await page.route('**/api/gateways',route=>route.fulfill({json:{gateways}}));
+  await serveGateways(page,()=>gateways);
   await pick(page,'gateway-one');
   await page.goto('/?central=1');
   const target=()=>page.evaluate(()=>sessionStorage.getItem('m3tering.console.target'));
@@ -73,7 +74,7 @@ test('two tabs keep their own targets: switching in one never changes the other'
     {id:'gateway-one',name:'North gateway',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]},
     {id:'gateway-two',name:'South gateway',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]},
   ];
-  await context.route('**/api/gateways',route=>route.fulfill({json:{gateways}}));
+  await serveGateways(context,()=>gateways);
   const first=await context.newPage(),second=await context.newPage();
   await first.goto('/?central=1');await second.goto('/?central=1');
   await first.locator('#gateway-switcher').click();await first.getByRole('option',{name:/North gateway/}).click();
@@ -94,7 +95,7 @@ test('two tabs keep their own targets: switching in one never changes the other'
 
 test('on a phone the top bar fits and the gateway menu is a full-width sheet',async({page})=>{
   await page.setViewportSize({width:390,height:844});
-  await page.route('**/api/gateways',route=>route.fulfill({json:{gateways:[{id:'g',name:'A gateway with a rather long site name',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]}]}}));
+  await serveGateways(page,()=>[{id:'g',name:'A gateway with a rather long site name',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]}]);
   await pick(page,'g');
   await page.route('**/api/account',route=>route.fulfill({json:{username:'operator'}}));
   await page.goto('/?central=1');
@@ -126,14 +127,9 @@ test('gateways can be added, renamed and deleted from the management dialog',asy
     {id:'gateway-one',name:'North gateway',online:true,revoked:false,enrolled:true,lastHeartbeat:Date.now(),version:'2.0.0',health:{mqtt:'connected',queueDepth:0,uncertain:0,reconciled:0,superseded:0},updates:[]},
   ];
   const calls=[];
-  await page.route('**/api/gateways',route=>{
-    if(route.request().method()==='POST'){
-      const {name}=route.request().postDataJSON();calls.push(['create',name]);
-      gateways=[...gateways,{id:'gateway-new',name,online:false,revoked:false,enrolled:false,lastHeartbeat:null,version:null,health:null,updates:[]}];
-      return route.fulfill({status:201,json:{id:'gateway-new',name,token:'T'.repeat(43)}});
-    }
-    return route.fulfill({json:{gateways}});
-  });
+  await serveGateways(page,()=>gateways,{onCreate:name=>{calls.push(['create',name]);
+    gateways=[...gateways,{id:'gateway-new',name,online:false,revoked:false,enrolled:false,lastHeartbeat:null,version:null,health:null,updates:[]}];
+    return {id:'gateway-new',name,token:'T'.repeat(43),lifetimeMs:30*60000};}});
   await page.route('**/api/gateways/*/rename',route=>{
     const id=route.request().url().split('/').at(-2),{name}=route.request().postDataJSON();calls.push(['rename',id,name]);
     gateways=gateways.map(g=>g.id===id?{...g,name}:g);return route.fulfill({json:gateways.find(g=>g.id===id)});
@@ -151,7 +147,7 @@ test('gateways can be added, renamed and deleted from the management dialog',asy
   await expect(page.locator('#gateway-enrollment')).toBeVisible();
   await expect(page.locator('#gateway-enrollment-name')).toHaveText('Rooftop A');
   await expect(page.locator('#gateway-enrollment-token')).toHaveText('T'.repeat(43));
-  await expect(page.locator('#gateway-enrollment-expiry')).toContainText('Expires in 9:5');
+  await expect(page.locator('#gateway-enrollment-expiry')).toContainText('Expires in 29:5');
   await expect(page.locator('[data-gateway="gateway-new"] .gw-state')).toHaveText('Waiting to connect');
 
   await page.getByRole('button',{name:'Rename North gateway'}).click();
@@ -178,7 +174,7 @@ test('gateways can be added, renamed and deleted from the management dialog',asy
 
 test('the account dialog changes the password and reports mistakes',async({page})=>{
   const posts=[];
-  await page.route('**/api/gateways',route=>route.fulfill({json:{gateways:[]}}));
+  await serveGateways(page,()=>[]);
   await page.route('**/api/account',route=>route.fulfill({json:{username:'admin'}}));
   await page.route('**/api/account/password',route=>{const body=route.request().postDataJSON();posts.push(body);
     return body.current==='right-pass'?route.fulfill({json:{changed:true}}):route.fulfill({status:400,json:{error:'Your current password is incorrect.'}});});
@@ -212,7 +208,7 @@ test('the account dialog changes the password and reports mistakes',async({page}
 test('Streamr follows this tab\'s target on central and refreshes when it changes',async({page})=>{
   const gateways=[{id:'gateway-one',name:'North gateway',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]}];
   const targets=[];
-  await page.route('**/api/gateways',route=>route.fulfill({json:{gateways}}));
+  await serveGateways(page,()=>gateways);
   await page.route('**/api/apps/streamr/status',route=>{
     const target=route.request().headers()['x-console-target'];targets.push(target);
     const gateway=target==='gateway-one';
@@ -229,4 +225,59 @@ test('Streamr follows this tab\'s target on central and refreshes when it change
   await expect(page.locator('[data-streamr-field="scope"]')).toContainText("North gateway's meters");
   await expect(page.locator('[data-streamr-field="pending"]')).toHaveText('0');
   expect(targets).toContain('central');expect(targets).toContain('gateway-one');
+});
+
+test('with many gateways the menu searches on the server and the list pages',async({page})=>{
+  // 1,000 gateways: the page must never ask for all of them at once.
+  const gateways=[...Array(1000)].map((_,i)=>({id:`gw-${String(i).padStart(4,'0')}`,name:`Site ${String(i).padStart(4,'0')}`,
+    online:i%3===0,revoked:i%50===49,enrolled:i%10!==9,lastHeartbeat:Date.now(),version:'2.0.0',health:{mqtt:'connected'},updates:[]}));
+  gateways.push({id:'gw-roof',name:'Rooftop Lagos',online:true,revoked:false,enrolled:true,health:{mqtt:'connected'},updates:[]});
+  const limits=[];
+  page.on('request',request=>{const url=new URL(request.url());if(url.pathname==='/api/gateways')limits.push(Number(url.searchParams.get('limit')));});
+  await serveGateways(page,()=>gateways);
+  await page.goto('/?central=1');
+  await page.locator('#gateway-switcher').click();
+  await expect(page.locator('#gateway-menu-summary')).toHaveText('1,001 gateways · 335 online');
+  await expect(page.locator('#gateway-options [data-gateway^="gw-"]')).toHaveCount(50);
+  await page.getByRole('button',{name:'Show more'}).click();
+  await expect(page.locator('#gateway-options [data-gateway^="gw-"]')).toHaveCount(100);
+  // Find one gateway by name; Enter picks the first match.
+  await page.locator('#gateway-search').fill('lagos');
+  await expect(page.locator('#gateway-options [data-gateway^="gw-"]')).toHaveCount(1);
+  await page.locator('#gateway-search').press('Enter');
+  await expect(page.locator('#gateway-switcher-name')).toHaveText('Rooftop Lagos');
+  // Revoked gateways are not offered as a target; a search with no match says so.
+  await page.locator('#gateway-switcher').click();
+  await expect(page.locator('#gateway-search')).toBeFocused();
+  await page.locator('#gateway-search').fill('Site 0049');
+  await expect(page.locator('#gateway-options')).toContainText('No gateway matches');
+  expect(Math.max(...limits)).toBeLessThanOrEqual(200);
+
+  // Management dialog: 25 per page, filter by status, search by ID.
+  await page.locator('#gateway-search').fill('');
+  await page.getByRole('button',{name:'Manage gateways'}).click();
+  await expect(page.locator('#gateway-list .gw-card')).toHaveCount(25);
+  await expect(page.locator('#gateway-range')).toHaveText('1–25 of 1,001');
+  await page.getByRole('button',{name:'Next'}).click();
+  await expect(page.locator('#gateway-range')).toHaveText('26–50 of 1,001');
+  await page.locator('#gateway-list-status').selectOption('revoked');
+  await expect(page.locator('#gateway-list .gw-card')).toHaveCount(20);
+  await expect(page.locator('#gateway-list .gw-card[data-state="revoked"]')).toHaveCount(20);
+  await expect(page.locator('#gateway-pager')).toBeHidden();
+  await page.locator('#gateway-list-status').selectOption('');
+  await page.locator('#gateway-list-search').fill('gw-0123');
+  await expect(page.locator('#gateway-list .gw-card')).toHaveCount(1);
+  await expect(page.locator('#gateway-list .gw-name')).toHaveText('Site 0123');
+  await page.locator('#gateway-list-search').fill('nothing like this');
+  await expect(page.locator('#gateway-list')).toContainText('No gateways match');
+});
+
+test('New gateway in the menu opens the add form ready to type',async({page})=>{
+  await serveGateways(page,()=>[]);
+  await page.goto('/?central=1');
+  await page.locator('#gateway-switcher').click();
+  await page.getByRole('button',{name:'New gateway'}).click();
+  await expect(page.locator('#gateway-dialog')).toBeVisible();
+  await expect(page.getByLabel('Gateway name')).toBeFocused();
+  await expect(page.locator('#gateway-list')).toContainText('No gateways yet');
 });
