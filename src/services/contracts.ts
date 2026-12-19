@@ -17,7 +17,9 @@ const rollupRef = process.env.ROLLUP_CONTRACT_ADDRESS || 'rollup.m3ter.eth';
 const rollupAbi = [
   'function nonce(uint64) external view returns (uint24)',
   'function m3terId(bytes32 key) external view returns (uint64)',
-  'function publicKey(uint256) view returns (bytes32)',
+  'function publicKey(uint64) view returns (bytes32)',
+  'function FORMAT() view returns (uint8)',
+  'function account(uint64) view returns (uint64)',
 ];
 
 export const ccipRevenueReader = new Contract(

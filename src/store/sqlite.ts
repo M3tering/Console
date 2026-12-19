@@ -34,6 +34,9 @@ export default function setupDatabase(databaseName = "m3tering.db") {
     db.pragma('journal_mode = WAL');db.pragma('synchronous = FULL');db.pragma('busy_timeout = 5000');
   }
 
+  db.exec(`CREATE TABLE IF NOT EXISTS registers (
+    identifier INTEGER NOT NULL, signer TEXT NOT NULL, raw TEXT NOT NULL,
+    PRIMARY KEY(identifier,signer))`);
   initializeTransactionsTable();
   initializeMetersTable();
   db.exec(`CREATE TABLE IF NOT EXISTS gateway_history_receipts (
@@ -392,4 +395,26 @@ export function pruneTransactionsAfter(nonce: number, meterNumber: number) {
   } catch (err: any) {
     logger.error("Failed to prune transactions:", err);
   }
+}
+
+type Reading = import('../types').BatchTransactionPayload;
+
+// Fixed-width big-endian hex sorts in unsigned register order, even beyond
+// SQLite's signed 64-bit integer limit. Keep rotations independent.
+export function recordRegister(reading: Reading, signer: string): boolean {
+  return db.prepare(`INSERT INTO registers (identifier, signer, raw) VALUES (?, ?, ?)
+    ON CONFLICT(identifier, signer) DO UPDATE SET raw=excluded.raw
+    WHERE substr(excluded.raw,3,16) > substr(registers.raw,3,16)`)
+    .run(reading.m3ter_id, signer, reading.message).changes === 1;
+}
+
+export function pendingRegisters() {
+  return db.prepare('SELECT identifier AS m3ter_id, raw AS message, signer FROM registers ORDER BY identifier')
+    .all() as (Reading & { signer: string })[];
+}
+
+export function retireRegister(reading: Reading & { signer: string }) {
+  // Do not delete a newer report that arrived during the finalized RPC call.
+  db.prepare('DELETE FROM registers WHERE identifier=? AND signer=? AND raw=?')
+    .run(reading.m3ter_id, reading.signer, reading.message);
 }

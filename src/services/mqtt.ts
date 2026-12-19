@@ -85,6 +85,11 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     }
     devEui = message.deviceInfo.devEui;
     log = createMeterLogger({ devEui });
+    if (process.env.METER_FORMAT === '0' && !managedBilling.getStore()) {
+      const { collectRegister } = await import('../lib/register-publisher');
+      await collectRegister(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
+      return;
+    }
     log.info(`Report received: ${describeReport(message)}`);
     if (deviceLocks.has(devEui!)) {
       void notifyHook('onMessageDropped', 'locked', devEui!);

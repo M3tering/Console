@@ -54,7 +54,7 @@ export async function runHook<K extends keyof Hooks>(hook: K, ...args: Parameter
     const fn = ext[hook];
     let functionReturn;
     try {
-      if (hook === 'onTransactionDistribution' && fn && ext.publishActions) {
+      if (fn && (hook === 'onRegister' || (hook === 'onTransactionDistribution' && ext.publishActions))) {
         deliveries.push(Promise.resolve((fn as any).call(ext, ...args)).catch(error => errors.push(error)));
         continue;
       }

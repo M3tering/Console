@@ -2,6 +2,16 @@
 
 A modular, extensible service console for providers on the M3tering protocol. Features a hook-based architecture for backend extensibility and a UI extension system for frontend customization.
 
+## 🧮 Dénoncer register intake
+
+The standalone MQTT collector can publish cumulative energy reports. Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
+
+The [signed message](src/lib/protocol/register.ts) is exactly nine bytes. Sign the format byte `00` and the unsigned big-endian uint64 cumulative mWh total with Ed25519. The meter ID is a routing hint. The registered key authenticates the reading. [Shared test vector](tests/register.json)
+
+The standalone adapter accepts message, signature and optional telemetry on FPort 2. Supply `m3ter_id` on the uplink object or use a previously mapped device EUI. Only the authenticated message and signature enter the relay queue. SQLite retains the highest total per meter and signing key, including values above JavaScript's safe integer range. The configured transports publish concurrently. The scheduled job rebroadcasts until the finalized on-chain register catches up.
+
+This is a collection and publishing path. It leaves the managed billing, control downlinks and legacy dashboard on their existing format. Use a separate standalone instance for format zero. Avoid sending cumulative readings into incremental billing. Leave `METER_FORMAT` unset for existing deployments.
+
 ## Pre-setup
 
 - Make sure Public key is set on the M3ter contract
