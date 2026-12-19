@@ -1,4 +1,4 @@
-# Started by ./auto-compose.sh on gateways when REMOTE_UPDATES_ENABLED=true. This service alone has Docker access.
+# Started by ./auto-compose.sh on gateways unless .env sets REMOTE_UPDATES_ENABLED=false. This service alone has Docker access.
 # Image and signature trust follow the checkout's GitHub repository; auto-compose.sh sets them.
 services:
   updater:
@@ -9,7 +9,7 @@ services:
       driver: json-file
       options: { max-size: 10m, max-file: "5" }
     environment:
-      REMOTE_UPDATES_ENABLED: ${REMOTE_UPDATES_ENABLED:-false}
+      REMOTE_UPDATES_ENABLED: ${REMOTE_UPDATES_ENABLED:-true}
       UPDATER_IMAGE_REPOSITORY: ${UPDATER_IMAGE_REPOSITORY:?Run ./auto-compose.sh; it sets the trusted image repository}
       UPDATER_SOURCE_REPOSITORY: ${UPDATER_SOURCE_REPOSITORY:?Run ./auto-compose.sh; it sets the trusted source repository}
       UPDATER_ALLOWED_REFS: ${UPDATER_ALLOWED_REFS:-refs/heads/main}

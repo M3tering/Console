@@ -281,3 +281,57 @@ test('New gateway in the menu opens the add form ready to type',async({page})=>{
   await expect(page.getByLabel('Gateway name')).toBeFocused();
   await expect(page.locator('#gateway-list')).toContainText('No gateways yet');
 });
+
+test('updates: one click, a ticked selection or all gateways, each confirmed first',async({page})=>{
+  const latest='ghcr.io/fluxion9/console@sha256:'+'c'.repeat(64);
+  const gateway=(id,name,updateState,online=true)=>({id,name,online,revoked:false,enrolled:true,lastHeartbeat:Date.now(),version:'2.0.0',
+    health:{mqtt:'connected',queueDepth:0,uncertain:0,reconciled:0,superseded:0,updatesEnabled:updateState!=='disabled'},updates:[],updateState});
+  const gateways=[gateway('g-old','Old gateway','available'),gateway('g-away','Away gateway','available',false),gateway('g-new','New gateway','current'),
+    gateway('g-off','Off gateway','disabled'),gateway('g-mystery','Mystery gateway','unknown')];
+  await serveGateways(page,()=>gateways);
+  const posts=[];
+  await page.route(url=>/^\/api\/gateways\/(release|updates|[^/]+\/updates)$/.test(new URL(url).pathname),route=>{
+    const request=route.request(),path=new URL(request.url()).pathname;
+    if(path==='/api/gateways/release')return route.fulfill({json:{image:latest,revision:'cccccccccccc',checkedAt:Date.now(),error:null}});
+    posts.push({path,body:request.postDataJSON()});
+    if(path==='/api/gateways/updates')return route.fulfill({status:202,json:{image:latest,queued:2,skipped:{current:1,disabled:1,pending:0,unknown:0}}});
+    return route.fulfill({status:202,json:{id:'job',image:latest,status:'queued'}});
+  });
+  await page.goto('/?central=1');
+  await page.locator('#gateway-switcher').click();
+  await page.getByRole('button',{name:'Manage gateways'}).click();
+  await expect(page.locator('#gateway-release-status')).toContainText('Latest build cccccccccccc');
+  // States are shown per gateway; only gateways that can take the build get a checkbox and an enabled button.
+  await expect(page.locator('[data-gateway="g-old"] .gw-pill.is-available')).toHaveText('Update available');
+  await expect(page.locator('[data-gateway="g-new"] .gw-pill.is-current')).toHaveText('Up to date');
+  await expect(page.locator('[data-gateway="g-off"] .gw-pill.is-disabled')).toHaveText('Updates off');
+  await expect(page.getByRole('button',{name:'Update New gateway'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Update Off gateway'})).toBeDisabled();
+  await expect(page.getByRole('checkbox',{name:'Select New gateway for update'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Update Away gateway'})).toBeEnabled();// Offline: queued until it reconnects.
+  // One gateway: cancelling the confirmation sends nothing.
+  await page.getByRole('button',{name:'Update Old gateway'}).click();
+  await expect(page.locator('#gateway-confirm')).toContainText('finishes even if it loses its connection to central');
+  await page.locator('#gateway-confirm').getByRole('button',{name:'Cancel'}).click();expect(posts).toHaveLength(0);
+  await page.getByRole('button',{name:'Update Old gateway'}).click();
+  await page.locator('#gateway-confirm-action').click();
+  await expect(page.locator('#gateway-release-result')).toHaveText('Update queued for Old gateway.');
+  expect(posts[0]).toEqual({path:'/api/gateways/g-old/updates',body:{}});
+  // A selection.
+  await expect(page.locator('#gateway-update-selected')).toBeDisabled();
+  await page.getByRole('checkbox',{name:'Select Away gateway for update'}).check();
+  await page.getByRole('checkbox',{name:'Select Mystery gateway for update'}).check();
+  await expect(page.locator('#gateway-update-selected')).toHaveText('Update selected (2)');
+  await page.locator('#gateway-update-selected').click();
+  await expect(page.locator('#gateway-confirm-title')).toHaveText('Update 2 gateways to build cccccccccccc?');
+  await page.locator('#gateway-confirm-action').click();
+  await expect(page.locator('#gateway-release-result')).toContainText('Queued 2 updates to build cccccccccccc. Skipped: 1 already up to date, 1 with updates turned off.');
+  expect(posts[1]).toEqual({path:'/api/gateways/updates',body:{gateways:['g-away','g-mystery']}});
+  await expect(page.locator('#gateway-update-selected')).toHaveText('Update selected');
+  // Everything.
+  await page.locator('#gateway-update-all').click();
+  await expect(page.locator('#gateway-confirm-title')).toHaveText('Update all gateways to build cccccccccccc?');
+  await page.locator('#gateway-confirm-action').click();
+  await expect.poll(()=>posts.length).toBe(3);
+  expect(posts[2]).toEqual({path:'/api/gateways/updates',body:{all:true}});
+});
