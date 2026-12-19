@@ -186,6 +186,20 @@
 .gw-job{display:flex;align-items:center;gap:10px;font-size:12px;min-width:0}
 .gw-job code{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--muted)}
 
+.gw-release{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:24px;padding:14px 16px;
+  border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-alt)}
+.gw-release h3{font-size:14px;margin:0}
+.gw-release-text p{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.gw-release-text code{color:var(--text)}
+.gw-release-actions{display:flex;gap:8px;flex-wrap:wrap}
+.gw-release-actions .nes-btn:disabled{opacity:.5;cursor:not-allowed}
+.gw-release-result{flex-basis:100%;margin:0;font-size:13px}
+.gw-release-result:empty{display:none}
+.gw-select{width:18px;height:18px;flex:none;margin:0;accent-color:var(--gw-online)}
+.gw-pill.is-available{color:var(--gw-offline);border-color:color-mix(in srgb,var(--gw-offline) 40%,transparent)}
+.gw-pill.is-pending{color:var(--gw-online)}
+.gw-update-note{margin:10px 0 0;font-size:12px;color:var(--muted)}
+
 .gw-empty{text-align:center;padding:34px 20px;border:1px dashed var(--border);border-radius:var(--radius);color:var(--muted)}
 .gw-empty strong{display:block;color:var(--text);font-size:15px;margin-bottom:4px}
 #gateway-dialog .gw-note{margin-top:20px;margin-bottom:24px;padding-top:14px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
@@ -211,6 +225,8 @@
   .gw-filters{justify-content:stretch}.gw-filters .gw-search{max-width:none;flex:1}
   .gw-card{padding:16px 14px 12px 18px}
   .gw-card-head{flex-wrap:wrap}
+  /* The name keeps its own line; status pills wrap below it. */
+  .gw-card-head .gw-title{flex:1 1 calc(100% - 70px)}
   .gw-tools{width:100%;margin-left:22px}
   .gw-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
   .gw-rename{flex-wrap:wrap}.gw-rename .nes-input{flex-basis:100%}

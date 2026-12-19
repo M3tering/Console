@@ -18,7 +18,7 @@ export async function runUpdater():Promise<void>{
   // No built-in owner: the trusted repository always comes from the deployment (auto-compose.sh derives it).
   const imageRepository=process.env.UPDATER_IMAGE_REPOSITORY,sourceRepository=process.env.UPDATER_SOURCE_REPOSITORY;
   if(!imageRepository||!sourceRepository)throw new Error('UPDATER_IMAGE_REPOSITORY and UPDATER_SOURCE_REPOSITORY are required.');
-  const policy:UpdatePolicy={enabled:process.env.REMOTE_UPDATES_ENABLED==='true',imageRepository,
+  const policy:UpdatePolicy={enabled:process.env.REMOTE_UPDATES_ENABLED!=='false',imageRepository,
     sourceRepository,allowedRefs:(process.env.UPDATER_ALLOWED_REFS||'refs/heads/main').split(','),project:process.env.UPDATER_PROJECT||'console',directory,reconnectMs};
   const secret=hashSecret(readOwnerSecret(secretFile));fs.mkdirSync(state,{recursive:true,mode:0o700});
   const updater=new Updater(path.join(state,'updates.db'),policy,new DockerDriver(policy,'/agent/reconnected.json'));

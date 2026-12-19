@@ -24,6 +24,13 @@
     document.dispatchEvent(new CustomEvent('console:target',{detail:{target:selected||'central'}}));
   }
   const openUpdates=new Set();
+  // Updates: the newest published build, and the gateways ticked for "Update selected" (kept across pages).
+  let release=null;const chosen=new Set();
+  const UPDATE_LABELS={available:'Update available',current:'Up to date',unknown:'Build unknown',pending:'Updating…',disabled:'Updates off'};
+  const UPDATE_HINTS={available:'A newer build is published',current:'Runs the latest build',unknown:'This gateway does not report its build yet; updating it makes it report one',
+    pending:'An update is on its way or in progress',disabled:'Remote updates are turned off on this gateway (REMOTE_UPDATES_ENABLED=false in its .env), or it has not reported in yet'};
+  const updatable=g=>g.enrolled&&!g.revoked&&['available','unknown'].includes(g.updateState);
+  const build=image=>image?image.split('@sha256:')[1].slice(0,12):'';
 
   const error=message=>{$('gateway-error').textContent=message||'';};
   async function api(path,body){
@@ -178,19 +185,60 @@
     return form;
   }
 
+  function renderRelease(){
+    const status=$('gateway-release-status');
+    if(!release)status.textContent='Checking for the latest build…';
+    else if(!release.image)status.textContent=release.error||'No published build is known yet.';
+    else status.replaceChildren('Latest build ',el('code',{text:build(release.image)}),
+      release.checkedAt?` · checked ${ago(release.checkedAt).replace(/^Seen /,'')}`:'',release.error?` · ${release.error}`:'');
+    const ready=!!release?.image,selected=$('gateway-update-selected');
+    selected.textContent=chosen.size?`Update selected (${count(chosen.size)})`:'Update selected';
+    selected.disabled=!ready||!chosen.size;$('gateway-update-all').disabled=!ready;
+  }
+  async function loadRelease(force=false){
+    try{release=await api(`/api/gateways/release${force?'?refresh=1':''}`);}catch(e){release={image:null,error:e.message};}
+    // Update buttons depend on a known build: redraw the cards too.
+    render();
+  }
+  const report=text=>{$('gateway-release-result').textContent=text||'';};
+  // One gateway, a selection, or 'all'. Central skips gateways that are current, turned off or already updating.
+  async function startUpdates(scope){
+    if(!release?.image)return;
+    const all=scope==='all',ids=all?[]:[...scope];
+    const who=all?'all gateways':ids.length===1?(listItems.find(g=>g.id===ids[0])?.name||'this gateway'):`${count(ids.length)} gateways`;
+    const ok=await confirmAction({title:`Update ${who} to build ${build(release.image)}?`,
+      body:'Each gateway checks that the build is signed by your repository, downloads it, then restarts its Console and agent (a short pause; meter replies are covered meanwhile). '+
+        'Offline gateways start when they reconnect. Once a gateway has started, it finishes even if it loses its connection to central. If the new build doesn’t come up healthy, it goes back to the previous one by itself.'+
+        (all?' Gateways that are up to date, turned off or already updating are skipped.':''),
+      action:'Update'});
+    if(!ok)return;
+    report('');
+    await run(async()=>{
+      if(ids.length===1){await api(`/api/gateways/${encodeURIComponent(ids[0])}/updates`,{});report(`Update queued for ${who}.`);}
+      else{
+        const result=await api('/api/gateways/updates',all?{all:true}:{gateways:ids}),skipped=result.skipped||{};
+        const parts=[skipped.current&&`${count(skipped.current)} already up to date`,skipped.disabled&&`${count(skipped.disabled)} with updates turned off`,
+          skipped.pending&&`${count(skipped.pending)} already updating`,skipped.unknown&&`${count(skipped.unknown)} not connected yet`].filter(Boolean);
+        report(`Queued ${count(result.queued)} update${result.queued===1?'':'s'} to build ${build(result.image)}.${parts.length?` Skipped: ${parts.join(', ')}.`:''}`);
+      }
+      if(all)chosen.clear();else for(const id of ids)chosen.delete(id);
+    });
+  }
+
   function updatesPanel(g){
     const s=g.health,enabled=!!s?.updatesEnabled;
     const details=el('details',{class:'gw-updates',open:openUpdates.has(g.id)},
-      el('summary',{},el('span',{text:'Remote updates'}),el('span',{class:`gw-pill ${enabled?'is-on':''}`,text:enabled?'Enabled':'Disabled on gateway'})));
+      el('summary',{},el('span',{text:'Update history and a specific build'}),el('span',{class:`gw-pill ${enabled?'is-on':''}`,text:enabled?'Enabled':'Disabled on gateway'})));
     details.addEventListener('toggle',()=>{details.open?openUpdates.add(g.id):openUpdates.delete(g.id);});
-    if(!enabled)details.append(el('p',{class:'gw-muted',text:'The gateway owner enables remote updates locally. Central cannot turn this on.'}));
+    if(!enabled)details.append(el('p',{class:'gw-muted',text:'Remote updates are off on this gateway: its .env sets REMOTE_UPDATES_ENABLED=false, or its updater isn’t running yet (run ./auto-compose.sh there). Central cannot turn this on.'}));
     else{
+      details.append(el('p',{class:'gw-muted',text:'Update (above) installs the latest build. To install an older or specific signed build instead, enter its digest.'}));
       const image=el('input',{class:'nes-input',placeholder:'ghcr.io/owner/console@sha256:…',required:true,'aria-label':`Image digest for ${g.name}`});
       const check=el('input',{type:'checkbox',required:true});
       details.append(el('form',{class:'gw-update-form',onsubmit:event=>{event.preventDefault();
         void run(()=>api(`/api/gateways/${encodeURIComponent(g.id)}/updates`,{image:image.value.trim()}));}},
         image,el('label',{class:'gw-check'},check,el('span',{text:'Restart this gateway’s Console and agent'})),
-        el('button',{class:'nes-btn is-primary',text:'Queue signed update',disabled:!g.online})));
+        el('button',{class:'nes-btn',text:'Queue this digest'})));
     }
     for(const job of g.updates||[]){
       details.append(el('div',{class:'gw-job'},el('span',{class:'gw-pill',text:job.status}),el('code',{text:job.image}),
@@ -209,6 +257,14 @@
       el('button',{class:'quiet-button gw-danger',text:'Delete','aria-label':`Delete ${g.name}`,onclick:()=>void deleteGateway(g)}));
     const stats=statTiles(g);
     const actions=el('div',{class:'gw-actions'});
+    const managed=g.enrolled&&!g.revoked&&g.updateState;
+    if(!updatable(g))chosen.delete(g.id);
+    const select=updatable(g)&&el('input',{type:'checkbox',class:'gw-select',checked:chosen.has(g.id),'aria-label':`Select ${g.name} for update`,
+      onchange:event=>{event.target.checked?chosen.add(g.id):chosen.delete(g.id);renderRelease();}});
+    const updatePill=managed&&el('span',{class:`gw-pill is-${g.updateState}`,text:UPDATE_LABELS[g.updateState],title:UPDATE_HINTS[g.updateState]});
+    if(managed)actions.append(el('button',{class:'nes-btn is-primary',text:g.updateState==='pending'?'Updating…':'Update',
+      disabled:!updatable(g)||!release?.image,title:updatable(g)?(g.online?undefined:'Offline: the update starts when it reconnects'):UPDATE_HINTS[g.updateState],
+      'aria-label':`Update ${g.name}`,onclick:()=>void startUpdates([g.id])}));
     if(g.enrolled&&!g.revoked){
       actions.append(el('button',{class:'nes-btn',text:'Rotate credential',disabled:!g.online,title:g.online?undefined:'The gateway must be online to rotate',
         onclick:()=>void run(()=>api(`/api/gateways/${id}/rotate`,{}))}),
@@ -220,7 +276,7 @@
         onclick:()=>void run(async()=>{const result=await api(`/api/gateways/${id}/enrollment`,{});showToken(result,g.name);})}));
     }
     return el('article',{class:'gw-card','data-state':kind,'data-gateway':g.id},
-      el('div',{class:'gw-card-head'},el('span',{class:'gw-dot','aria-hidden':'true'}),heading,el('span',{class:'gw-pill gw-state',text:label}),tools),
+      el('div',{class:'gw-card-head'},select,el('span',{class:'gw-dot','aria-hidden':'true'}),heading,updatePill,el('span',{class:'gw-pill gw-state',text:label}),tools),
       // Activity and updates only mean something once an agent has reported in.
       g.health&&stats,actions,g.enrolled&&!g.revoked&&updatesPanel(g));
   }
@@ -237,7 +293,7 @@
     $('gateway-prev').disabled=!listOffset;$('gateway-next').disabled=!listHasMore;
     $('gateway-range').textContent=listItems.length?`${count(listOffset+1)}–${count(listOffset+listItems.length)}${filtered?'':` of ${count(summary?.total)}`}`:'';
   }
-  function render(){renderSummary();renderSwitcher();if(menuLoaded||!menu.hidden)renderOptions();if(dialog.open)renderList();}
+  function render(){renderSummary();renderSwitcher();if(menuLoaded||!menu.hidden)renderOptions();if(dialog.open){renderList();renderRelease();}}
 
   // The selected gateway only: this is all an idle tab polls for.
   async function loadCurrent(){
@@ -305,7 +361,7 @@
     tick();tokenTimer=setInterval(tick,1000);
     $('gateway-enrollment').scrollIntoView({block:'nearest',behavior:'smooth'});
   }
-  function openDialog(){setMenu(false);if(!dialog.open)dialog.showModal();render();void refresh({list:true});}
+  function openDialog(){setMenu(false);if(!dialog.open)dialog.showModal();render();void refresh({list:true});void loadRelease();}
 
   switcher.onclick=()=>setMenu(menu.hidden);
   $('gateway-menu-close').onclick=()=>{setMenu(false);switcher.focus();};
@@ -330,13 +386,17 @@
   $('new-gateway').onclick=()=>{openDialog();requestAnimationFrame(()=>$('gateway-name').focus());};
   $('gateway-dialog-close').onclick=()=>dialog.close();
   // The enrollment secret never outlives the dialog.
-  dialog.addEventListener('close',()=>{clearToken();editing=null;error('');});
+  dialog.addEventListener('close',()=>{clearToken();editing=null;error('');report('');});
   const reloadList=()=>{listOffset=0;void loadList().then(render).catch(e=>error(e.message));};
   listSearch.addEventListener('input',debounce(reloadList));
   listStatus.addEventListener('change',reloadList);
   $('gateway-prev').onclick=()=>{listOffset=Math.max(0,listOffset-LIST_PAGE);void loadList().then(render).catch(e=>error(e.message));};
   $('gateway-next').onclick=()=>{if(listHasMore){listOffset+=LIST_PAGE;void loadList().then(render).catch(e=>error(e.message));}};
   $('gateway-enrollment-dismiss').onclick=clearToken;
+  // A fresh check can change which gateways need the update, so the list follows it.
+  $('gateway-release-check').onclick=()=>void loadRelease(true).then(()=>refresh({list:true}));
+  $('gateway-update-selected').onclick=()=>void startUpdates(chosen);
+  $('gateway-update-all').onclick=()=>void startUpdates('all');
   $('gateway-copy-token').onclick=async event=>{
     const button=event.currentTarget;
     const lines=[...$('gateway-enrollment').querySelectorAll('.gw-token-line')].map(line=>line.textContent).join('\n');

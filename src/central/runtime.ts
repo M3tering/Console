@@ -6,6 +6,7 @@ import { createLogger } from '../utils/logger';
 import { SqliteIdentityStore } from './identity-store';
 import { CentralAuth } from './auth';
 import { GatewayHub } from './hub';
+import { ReleaseCheck } from './releases';
 import { hashPassword, readOwnerSecret } from './secrets';
 import type { DurableProcessor } from './processor';
 import { fallbackServer } from './local-channel';
@@ -14,12 +15,18 @@ import { distributeManaged, republishGatewayActions } from '../lib/utils';
 
 
 export const config=roleConfig();
+/** Which published build gateways are offered. auto-compose.sh sets the repository from the checkout's
+ * GitHub remote; a bad value only turns the update buttons off, it never stops central. */
+function releaseCheck():ReleaseCheck{
+  try{return new ReleaseCheck(process.env.CENTRAL_RELEASE_REPOSITORY||null,process.env.CENTRAL_RELEASE_TAG||'main');}
+  catch(error){createLogger('[central]').warn(`Gateway updates unavailable: ${(error as Error).message}`);return new ReleaseCheck(null);}
+}
 let processor:DurableProcessor|undefined;
 export const central=config.role==='central'?(()=>{
   fs.mkdirSync('.data',{recursive:true,mode:0o700});
   const identities=new SqliteIdentityStore('.data/central.db');fs.chmodSync('.data/central.db',0o600);
   const auth=new CentralAuth(identities,{development:config.development,trustedProxies:config.trustedProxies});
-  const hub=new GatewayHub(identities,auth,()=>{if(!processor)throw new Error('Billing processor not ready.');return processor;},config.development);
+  const hub=new GatewayHub(identities,auth,()=>{if(!processor)throw new Error('Billing processor not ready.');return processor;},config.development,releaseCheck());
   return {identities,auth,hub};
 })():undefined;
 

@@ -11,6 +11,8 @@ import type { Decider } from './processor';
 import { TunnelMux, GatewayStream } from './tunnels';
 import type { Duplex } from 'stream';
 import type { TunnelPurpose } from './protocol';
+import { ReleaseCheck, updateState } from './releases';
+import type { UpdateState } from './releases';
 
 export class GatewayHub {
   readonly sockets=new Map<string,WebSocket>();
@@ -21,7 +23,8 @@ export class GatewayHub {
   private enrollmentLimit=new RateLimit(5,60000);
   // Keyed by address: room for a large fleet reconnecting at once (for example after central restarts).
   private upgradeLimit=new RateLimit(30,60000,500000);
-  constructor(readonly identities:IdentityStore,readonly auth:CentralAuth,private processor:()=>Decider,private development=false) {}
+  constructor(readonly identities:IdentityStore,readonly auth:CentralAuth,private processor:()=>Decider,private development=false,
+    readonly releases=new ReleaseCheck(null)) {}
   machineRoutes=(app:Express):void=>{
     app.post('/api/agent/enroll',(req,res,next)=>{
       if(!this.enrollmentLimit.allow(req.socket.remoteAddress||'unknown')){res.status(429).json({error:'Try enrollment later.'});return;}next();
@@ -34,7 +37,17 @@ export class GatewayHub {
   };
   /** What the console UI shows for one gateway. Only called for the gateways on screen. */
   private view(g:GatewayIdentity){
-    return {...g,online:this.sockets.get(g.id)?.readyState===WebSocket.OPEN,health:this.identities.health(g.id),updates:this.identities.updates(g.id)};
+    const health=this.identities.health(g.id),updates=this.identities.updates(g.id);
+    // Uses the cached release only: listing gateways never waits on the registry.
+    return {...g,online:this.sockets.get(g.id)?.readyState===WebSocket.OPEN,health,updates,
+      updateState:updateState(health,g.version,updates,this.releases.current())};
+  }
+  /** Queues the release (or a chosen digest) for one gateway. Offline gateways receive it when they
+   * reconnect; once received, the gateway's updater finishes it even if central goes away. */
+  private queueUpdate(gateway:string,image:string,actor:string){
+    const job=this.identities.queueUpdate(gateway,image,actor),socket=this.sockets.get(gateway);
+    if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({v:1,type:'update',id:job.id,image:job.image}));
+    return job;
   }
   private summary(){
     let online=0;for(const socket of this.sockets.values())if(socket.readyState===WebSocket.OPEN)online++;
@@ -106,6 +119,8 @@ export class GatewayHub {
       res.json({gateways:page.gateways.map(g=>this.view(g)),hasMore:page.hasMore,offset:Math.max(0,Math.floor(offset)||0),summary:this.summary()});
     });
     app.get('/api/gateways/summary',(_req,res)=>res.json(this.summary()));
+    // ?refresh=1 asks the registry now instead of using the last check (at most five minutes old).
+    app.get('/api/gateways/release',(req,res)=>{void this.releases.latest(req.query.refresh==='1').then(release=>res.json(release));});
     app.get('/api/gateways/:id',(req,res)=>{
       const g=this.identities.gateway(req.params.id);
       if(!g){res.status(404).json({error:'Gateway not found.'});return;}
@@ -130,11 +145,37 @@ export class GatewayHub {
     app.post('/api/gateways/:id/enrollment',(req,res)=>{
       try{res.json(this.token(req.params.id,res.locals.centralUser.id));}catch{res.status(409).json({error:'Revoke the previous identity before enrolling again.'});}
     });
-    app.post('/api/gateways/:id/updates',(req,res)=>{
-      const socket=this.sockets.get(req.params.id);if(!socket||socket.readyState!==WebSocket.OPEN){res.status(409).json({error:'Gateway must be online.'});return;}
-      try{const job=this.identities.queueUpdate(req.params.id,req.body?.image,res.locals.centralUser.id);socket.send(JSON.stringify({v:1,type:'update',id:job.id,image:job.image}));res.status(202).json(job);}
-      catch{res.status(409).json({error:'Update refused. Check the digest, local owner policy and pending jobs.'});}
-    });
+    // Without an image, the gateway gets the latest published build.
+    app.post('/api/gateways/:id/updates',(req,res)=>{void (async()=>{
+      const image=req.body?.image??(await this.releases.latest()).image;
+      if(!image){res.status(409).json({error:this.releases.current().error||'No published build is known yet.'});return;}
+      try{res.status(202).json(this.queueUpdate(req.params.id,image,res.locals.centralUser.id));}
+      catch{res.status(409).json({error:'Update refused. The gateway must have remote updates enabled and no update in progress.'});}
+    })();});
+    // Bulk update to the latest build: {gateways:[ids]} for a selection, or {all:true} for every gateway.
+    // Gateways that are already current, have updates disabled or are mid-update are skipped and counted.
+    app.post('/api/gateways/updates',(req,res)=>{void (async()=>{
+      const all=req.body?.all===true,ids:unknown=req.body?.gateways;
+      if(!all&&(!Array.isArray(ids)||!ids.length||ids.length>1000||ids.some(id=>typeof id!=='string'))){
+        res.status(400).json({error:'Send {all:true} or {gateways:[...]} with 1–1000 gateway IDs.'});return;}
+      const release=await this.releases.latest();
+      if(!release.image){res.status(409).json({error:release.error||'No published build is known yet.'});return;}
+      const result={image:release.image,queued:0,skipped:{current:0,disabled:0,pending:0,unknown:0} as Record<Exclude<UpdateState,'available'>,number>};
+      const consider=(g:GatewayIdentity|null)=>{
+        if(!g||g.revoked||!g.enrolled){result.skipped.unknown++;return;}
+        const state=updateState(this.identities.health(g.id),g.version,this.identities.updates(g.id),release);
+        // A gateway whose build can't be told is updated: the signed updater makes that safe.
+        if(state!=='available'&&state!=='unknown'){result.skipped[state]++;return;}
+        try{this.queueUpdate(g.id,release.image!,res.locals.centralUser.id);result.queued++;}catch{result.skipped.pending++;}
+      };
+      if(all)for(let offset=0;;offset+=200){
+        const page=this.identities.findGateways({status:'active',offset,limit:200});
+        for(const g of page.gateways)consider(g);
+        if(!page.hasMore)break;
+      }
+      else for(const id of new Set(ids as string[]))consider(this.identities.gateway(id));
+      res.status(202).json(result);
+    })();});
     app.post('/api/gateways/:id/updates/:job/cancel',(req,res)=>{
       const job=this.identities.updates(req.params.id).find(job=>job.id===req.params.job),socket=this.sockets.get(req.params.id);
       if(!job||job.status!=='queued'||!socket||socket.readyState!==WebSocket.OPEN){res.status(409).json({error:'Only online queued updates can be cancelled.'});return;}

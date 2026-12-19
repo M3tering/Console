@@ -13,6 +13,10 @@ services:
       CONSOLE_ROLE: central
       CONSOLE_HOST: 127.0.0.1
       CENTRAL_TRUSTED_PROXIES: 127.0.0.1,::1
+      # Gateways are offered the newest build of this image tag. auto-compose.sh sets the repository
+      # from the checkout's GitHub remote, the same one gateway updaters trust.
+      CENTRAL_RELEASE_REPOSITORY: ${UPDATER_IMAGE_REPOSITORY:-}
+      CENTRAL_RELEASE_TAG: ${CENTRAL_RELEASE_TAG:-main}
     volumes:
       - ./.data:/opt/app/.data
       - console_extension_sources:/opt/app/src/extensions

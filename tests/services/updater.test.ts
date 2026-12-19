@@ -2,8 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { generateKeyPairSync, sign, verify } from 'crypto';
-import { Updater, UpdatePolicy } from '../../src/updater/controller';
+import { Updater, UpdatePolicy, MAX_ATTEMPTS } from '../../src/updater/controller';
 import { DockerDriver } from '../../src/updater/driver';
+import { writeOwnerSecret } from '../../src/central/secrets';
 const image=`ghcr.io/fluxion9/console@sha256:${'a'.repeat(64)}`,previous=`sha256:${'b'.repeat(64)}`;
 const policy:UpdatePolicy={enabled:true,imageRepository:'ghcr.io/fluxion9/console',sourceRepository:'fluxion9/Console',allowedRefs:['refs/heads/main'],project:'fixture',directory:'/fixture',reconnectMs:1000};
 const keys=generateKeyPairSync('ed25519');
@@ -69,6 +70,60 @@ test('deployment isolates Docker access and keeps optional engine out of the def
   const gateway=fs.readFileSync('compose.gateway.yaml','utf8'),updater=fs.readFileSync('compose.updater.yaml','utf8');
   expect(gateway).not.toContain('docker.sock');expect(gateway).toContain('UPDATER_GITHUB_TOKEN: \"\"');
   expect(gateway.slice(gateway.indexOf('  agent:'))).not.toContain('UPDATER_GITHUB_TOKEN');
-  expect(updater).toContain('/var/run/docker.sock:/var/run/docker.sock');expect(updater).toContain('REMOTE_UPDATES_ENABLED:-false');
+  expect(updater).toContain('/var/run/docker.sock:/var/run/docker.sock');expect(updater).toContain('REMOTE_UPDATES_ENABLED:-true');
   expect(fs.readFileSync('Dockerfile','utf8').trim().endsWith('FROM runtime AS console')).toBe(true);
+});
+
+test('a failed check or download changes nothing and does not block the build',async()=>{
+  const f=fixture();try{
+    f.driver.pull.mockRejectedValueOnce(new Error('network down'));f.updater.enqueue('job',image);await f.updater.runNext();
+    expect(f.updater.jobs()[0].status).toBe('failed');expect(f.driver.replace).not.toHaveBeenCalled();
+    f.updater.enqueue('again',image);await f.updater.runNext();expect(f.updater.jobs()[0].status).toBe('succeeded');
+  }finally{f.updater.close();}
+});
+test('a pair that crash-loops while waiting for central is rolled back',async()=>{
+  const f=fixture();try{
+    f.driver.healthy.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValue(true);
+    f.updater.enqueue('job',image);await f.updater.runNext();
+    expect(f.driver.replace.mock.calls.map(call=>call[0])).toEqual([image,previous]);expect(f.updater.jobs()[0].status).toBe('rolled-back');
+  }finally{f.updater.close();}
+});
+test('an update interrupted while checking or downloading resumes after a restart, a bounded number of times',async()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'updater-resume-')),file=path.join(directory,'state.db');const f=fixture();f.updater.close();
+  let updater=new Updater(file,policy,f.driver);updater.enqueue('job',image);updater.close();
+  const Database=require('better-sqlite3');
+  const interrupt=(status:string)=>{const db=new Database(file);const row=db.prepare('SELECT history FROM update_jobs').get();
+    const history=JSON.parse(row.history);history.push({status:'verifying',time:1});if(status==='downloading')history.push({status,time:1});
+    db.prepare('UPDATE update_jobs SET status=?,history=?').run(status,JSON.stringify(history));db.close();};
+  try{
+    interrupt('downloading');updater=new Updater(file,policy,f.driver);await updater.recover();
+    expect(updater.jobs()[0].status).toBe('queued');await updater.runNext();expect(updater.jobs()[0].status).toBe('succeeded');updater.close();
+    // A job that keeps getting interrupted stops after MAX_ATTEMPTS starts.
+    updater=new Updater(file,policy,f.driver);updater.enqueue('loop',image);updater.close();
+    const db=new Database(file);db.prepare("DELETE FROM update_jobs WHERE id='job'").run();db.close();
+    for(let i=0;i<MAX_ATTEMPTS;i++){interrupt('verifying');updater=new Updater(file,policy,f.driver);await updater.recover();updater.close();}
+    updater=new Updater(file,policy,f.driver);expect(updater.jobs()[0].status).toBe('failed');
+  }finally{updater.close();fs.rmSync(directory,{recursive:true,force:true});}
+});
+test('network steps are retried before a job fails',async()=>{
+  let pulls=0;const run=jest.fn(async(program:string,args:string[])=>{if(program==='docker'&&args[0]==='pull'&&++pulls<3)throw new Error('timeout');return '';});
+  const wait=jest.fn(async()=>{});const driver=new DockerDriver(policy,'/fixture/reconnected.json',run,wait);
+  await driver.pull(image);expect(pulls).toBe(3);expect(wait).toHaveBeenCalledTimes(2);
+  const failing=new DockerDriver(policy,'/fixture/reconnected.json',jest.fn(async()=>{throw new Error('offline');}),wait);
+  await expect(failing.pull(image)).rejects.toThrow();
+});
+test('the update stands when central is out of reach for network reasons, not when it refuses or is silent',async()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'updater-link-')),reconnect=path.join(directory,'reconnected.json'),link=path.join(directory,'central-link.json');
+  const driver=new DockerDriver({...policy,reconnectMs:50},reconnect,jest.fn(async()=>''),async()=>{await new Promise(resolve=>setTimeout(resolve,5));});
+  try{
+    const since=Date.now();
+    expect(await driver.connected(image,since)).toBe(false);// Nothing reported: roll back.
+    writeOwnerSecret(link,JSON.stringify({image:`ghcr.io/fluxion9/console@sha256:${'c'.repeat(64)}`,state:'unreachable',time:Date.now()}));
+    expect(await driver.connected(image,since)).toBe(false);// Another build's report doesn't count.
+    writeOwnerSecret(link,JSON.stringify({image,state:'unreachable',time:Date.now()}));
+    expect(await driver.connected(image,since)).toBe(true);
+    expect(await driver.connected(image,Date.now()+60000)).toBe(false);// Reports from before this attempt don't count.
+    writeOwnerSecret(reconnect,JSON.stringify({image,time:Date.now()}));
+    expect(await driver.connected(image,since)).toBe(true);
+  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });

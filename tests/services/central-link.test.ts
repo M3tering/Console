@@ -12,18 +12,19 @@ import { protectSessionSockets, registerSocket } from '../../src/services/socket
 import { hashPassword } from '../../src/central/secrets';
 import type { UplinkEvent } from '../../src/central/protocol';
 import { syncGatewayHistory } from '../../src/central/history';
+import { ReleaseCheck } from '../../src/central/releases';
 
 const report:UplinkEvent={deduplicationId:'wire-report',fPort:2,deviceInfo:{applicationId:'11111111-1111-4111-8111-111111111111',devEui:'0102030405060708'},data:Buffer.alloc(74).toString('base64')};
 const start=async(server:http.Server)=>{await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));return `http://127.0.0.1:${(server.address() as import('net').AddressInfo).port}`;};
 const close=async(server:http.Server)=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));};
 
-async function fixture(){
+async function fixture(releases?:ReleaseCheck){
   const store=new SqliteIdentityStore(':memory:');store.addUser('test',await hashPassword('test-only-password-long'));
   const cookie=`console_dev_session=${store.createSession(store.user('test')!.id)}`;
   const auth=new CentralAuth(store,{development:true,trustedProxies:[]});
   const compute=jest.fn(async(event,sink)=>sink({devEui:event.deviceInfo.devEui,fPort:2,confirmed:false,bytes:[1,0,0,0,0,0,0,0,0]}));
   const processor=new DurableProcessor(':memory:',compute);
-  const hub=new GatewayHub(store,auth,()=>processor,true),app=express(),server=http.createServer(app);
+  const hub=new GatewayHub(store,auth,()=>processor,true,releases),app=express(),server=http.createServer(app);
   auth.mount(app,hub.machineRoutes);app.use(express.json());protectSessionSockets(server,auth.authorize);hub.mount(app,server);
   const terminal=new WebSocket.Server({noServer:true});registerSocket(server,'/terminal',terminal);
   const base=await start(server);
@@ -169,6 +170,71 @@ test('gateway update jobs are authenticated, owner-gated and retain actual progr
     f.store.updateStatus(f.enrolled.gateway,job.id,'queued');
     expect(f.store.updates(f.enrolled.gateway)[0].status).toBe('rolled-back');
     expect((await fetch(`${f.base}/api/gateways/${f.enrolled.gateway}/updates/${job.id}/cancel`,{method:'POST',headers:{cookie:f.cookie,origin:f.base}})).status).toBe(409);
+  }finally{await f.close();}
+});
+
+// A registry stand-in that serves one digest for the :main tag.
+function registry(digest:string){
+  const fetcher=jest.fn(async(url:string)=>url.includes('/token')?{ok:true,status:200,headers:{get:()=>null},json:async()=>({token:'t'})}
+    :{ok:true,status:200,headers:{get:(name:string)=>name==='docker-content-digest'?digest:null},json:async()=>({})});
+  return {fetcher,releases:new ReleaseCheck('ghcr.io/fluxion9/console','main',fetcher)};
+}
+const health=(version:string,updatesEnabled=true)=>({version,uptime:1,mqtt:'connected' as const,fallback:false,queueDepth:0,uncertain:0,reconciled:0,superseded:0,updatesEnabled,lastError:'none' as const});
+
+test('one click updates a gateway to the latest build, and an offline gateway gets it on reconnect',async()=>{
+  const latest=`sha256:${'c'.repeat(64)}`,image=`ghcr.io/fluxion9/console@${latest}`,{releases}=registry(latest);
+  const f=await fixture(releases);
+  try{
+    const post=(path:string,body:unknown={})=>fetch(`${f.base}${path}`,{method:'POST',headers:{cookie:f.cookie,origin:f.base,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const view=async()=>(await (await fetch(`${f.base}/api/gateways/${f.enrolled.gateway}`,{headers:{cookie:f.cookie}})).json()).gateway;
+    expect(await (await fetch(`${f.base}/api/gateways/release`,{headers:{cookie:f.cookie}})).json()).toMatchObject({image,revision:'cccccccccccc',error:null});
+    // Offline, running an older build: the update is queued and delivered when the agent connects.
+    f.store.heartbeat(f.enrolled.gateway,health('2.0.0+sha.aaaaaaaaaaaa'));
+    expect((await view()).updateState).toBe('available');
+    const response=await post(`/api/gateways/${f.enrolled.gateway}/updates`);expect(response.status).toBe(202);
+    const job=await response.json() as {id:string;image:string};expect(job.image).toBe(image);
+    expect((await view()).updateState).toBe('pending');
+    const ws=await f.connect(),delivered=once(ws,'message');
+    ws.send(JSON.stringify({v:1,type:'health',health:health('2.0.0+sha.aaaaaaaaaaaa')}));
+    expect(JSON.parse((await delivered)[0].toString())).toEqual({v:1,type:'update',id:job.id,image});
+    // The gateway reports the outcome when it can; then it runs the latest build.
+    ws.send(JSON.stringify({v:1,type:'update-progress',id:job.id,status:'succeeded'}));
+    await new Promise(resolve=>setTimeout(resolve,50));
+    f.store.heartbeat(f.enrolled.gateway,health('2.0.0+sha.cccccccccccc'));
+    expect((await view()).updateState).toBe('current');
+    expect((await post(`/api/gateways/${f.enrolled.gateway}/updates`)).status).toBe(202);// A re-install is allowed on request.
+  }finally{await f.close();}
+});
+
+test('bulk updates queue only gateways that need the build and report the rest',async()=>{
+  const latest=`sha256:${'d'.repeat(64)}`,{releases}=registry(latest);
+  const f=await fixture(releases);
+  try{
+    const make=(name:string,version:string|null,enabled=true)=>{
+      const g=f.store.createGateway(name,'test');const token=f.store.enrollment(g.id,'test');f.store.exchange(token);
+      if(version)f.store.heartbeat(g.id,health(version,enabled));return g.id;};
+    const old=make('Old','2.0.0+sha.aaaaaaaaaaaa'),current=make('Current','2.0.0+sha.dddddddddddd'),off=make('Off','2.0.0+sha.aaaaaaaaaaaa',false),unknown=make('Unknown','2.0.0');
+    const post=(body:unknown)=>fetch(`${f.base}/api/gateways/updates`,{method:'POST',headers:{cookie:f.cookie,origin:f.base,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    expect((await post({gateways:[]})).status).toBe(400);
+    expect((await post({gateways:'all'})).status).toBe(400);
+    const selected=await (await post({gateways:[old,current,off]})).json();
+    expect(selected).toMatchObject({queued:1,skipped:{current:1,disabled:1,pending:0}});
+    expect(f.store.updates(old)).toHaveLength(1);expect(f.store.updates(current)).toHaveLength(0);expect(f.store.updates(off)).toHaveLength(0);
+    // Everything: the fixture's own gateway never reported health, so it counts as turned off; the old one is already updating.
+    const all=await (await post({all:true})).json();
+    expect(all).toMatchObject({queued:1,skipped:{current:1,disabled:2,pending:1}});
+    expect(f.store.updates(unknown)).toHaveLength(1);
+  }finally{await f.close();}
+});
+
+test('without a known build, update buttons are refused with the reason',async()=>{
+  const fetcher=jest.fn(async()=>({ok:false,status:503,headers:{get:()=>null},json:async()=>({})}));
+  const f=await fixture(new ReleaseCheck('ghcr.io/fluxion9/console','main',fetcher));
+  try{
+    f.store.heartbeat(f.enrolled.gateway,health('2.0.0+sha.aaaaaaaaaaaa'));
+    const response=await fetch(`${f.base}/api/gateways/updates`,{method:'POST',headers:{cookie:f.cookie,origin:f.base,'Content-Type':'application/json'},body:JSON.stringify({all:true})});
+    expect(response.status).toBe(409);expect((await response.json()).error).toContain('Could not check for a new build');
+    expect(f.store.updates(f.enrolled.gateway)).toHaveLength(0);
   }finally{await f.close();}
 });
 

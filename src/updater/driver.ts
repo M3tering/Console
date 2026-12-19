@@ -12,14 +12,28 @@ const run:Runner=async(program,args,env)=>{
 };
 /** CLI arguments are fixed locally. Remote input contributes only a validated
  * image digest, never shell text, paths, flags, Compose files or commands. */
+/** Network work (signature check, download) is retried over about eight minutes, so a gateway on a
+ * flaky link still finishes an update it has been given. */
+const RETRY_DELAYS_MS=[15000,30000,60000,120000,240000];
+const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 export class DockerDriver implements UpdateDriver {
   private compose:string[];
-  constructor(private policy:UpdatePolicy,private reconnectFile:string,private execute:Runner=run){
+  private linkFile:string;
+  constructor(private policy:UpdatePolicy,private reconnectFile:string,private execute:Runner=run,private wait:(ms:number)=>Promise<void>=sleep){
+    this.linkFile=path.join(path.dirname(reconnectFile),'central-link.json');
     if(!/^[a-z0-9][a-z0-9_-]*$/.test(policy.project)||!path.isAbsolute(policy.directory)||!/^[-\w.]+\/[-\w.]+$/.test(policy.sourceRepository))throw new Error('Invalid local updater configuration.');
     this.compose=['compose','--project-name',policy.project,'--project-directory',policy.directory,'--env-file',path.join(policy.directory,'.env'),'-f',path.join(policy.directory,'compose.gateway.yaml')];
   }
+  private async retrying(work:()=>Promise<void>):Promise<void>{
+    for(let attempt=0;;attempt++){
+      try{await work();return;}catch(error){if(attempt>=RETRY_DELAYS_MS.length)throw error;await this.wait(RETRY_DELAYS_MS[attempt]);}
+    }
+  }
   async verify(image:string):Promise<void>{
     if(!validImageDigest(image)||image.split('@')[0]!==this.policy.imageRepository)throw new Error('Image is outside the local trust policy.');
+    await this.retrying(()=>this.verifyOnce(image));
+  }
+  private async verifyOnce(image:string):Promise<void>{
     // gh verifies certificate identity, repository, trusted Sigstore roots,
     // signed subject digest and source ref. There is no unsigned fallback.
     for(const ref of this.policy.allowedRefs){
@@ -30,7 +44,7 @@ export class DockerDriver implements UpdateDriver {
     }
     throw new Error('Image provenance is missing or does not match the local trust policy.');
   }
-  async pull(image:string):Promise<void>{await this.execute('docker',['pull',image]);}
+  async pull(image:string):Promise<void>{await this.retrying(async()=>{await this.execute('docker',['pull',image]);});}
   async current():Promise<string>{
     const ids=(await this.execute('docker',[...this.compose,'ps','-q','console','agent'])).trim().split(/\s+/);
     if(ids.length!==2||ids.some(id=>!/^[a-f0-9]{12,64}$/.test(id)))throw new Error('Both managed services must be identifiable.');
@@ -47,13 +61,19 @@ export class DockerDriver implements UpdateDriver {
       return values.length===2&&values.every(item=>typeof item==='object'&&item!==null&&'State' in item&&item.State==='running'&&(!('Health' in item)||!item.Health||item.Health==='healthy'));
     }catch{return false;}
   }
+  /** The new agent reconnected to central; or, by the deadline, it reported that central is out of
+   * reach for network reasons (no route, DNS, timeout). Then the update stands: the agent works and
+   * bills locally, and reports the result when the link returns. A refused connection never counts. */
   async connected(image:string,since:number):Promise<boolean>{
     const until=Date.now()+this.policy.reconnectMs;
+    const mark=(file:string)=>{try{const value:unknown=JSON.parse(readOwnerSecret(file));
+      return typeof value==='object'&&value!==null&&'image' in value&&value.image===image&&'time' in value&&typeof value.time==='number'&&value.time>=since?value:null;
+    }catch{return null;}};
     do{
-      try{const value:unknown=JSON.parse(readOwnerSecret(this.reconnectFile));
-        if(typeof value==='object'&&value!==null&&'image' in value&&value.image===image&&'time' in value&&typeof value.time==='number'&&value.time>=since)return true;
-      }catch{/* Wait for the new agent's authenticated central connection. */}
-      await new Promise(resolve=>setTimeout(resolve,500));
-    }while(Date.now()<until);return false;
+      if(mark(this.reconnectFile))return true;
+      await this.wait(500);
+    }while(Date.now()<until);
+    const link=mark(this.linkFile);
+    return !!link&&'state' in link&&link.state==='unreachable';
   }
 }
