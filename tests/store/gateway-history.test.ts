@@ -67,3 +67,21 @@ test('the last reply survives inclusive pruning and restart without remaining in
   expect(getAllTransactionRecords()).toEqual([]);
   expect(()=>mergeBillingSnapshot({...batch,transactions:[{...record(2),raw:'ff'}]})).toThrow('Conflicting transaction');
 });
+
+test('batches take turns between meters, so a meter central keeps refusing does not block the others', () => {
+  // As on a gateway that stored a meter under token 0 before the contract moved its key to another token:
+  // central refuses that meter's history every time, and the other meter must still get through.
+  saveMeter({ publicKey: `0x${'cd'.repeat(32)}`, tokenId: 0, devEui: '1112131415161718', latestNonce: 2 });
+  [1,2].forEach(n=>insertTransaction(record(n,0)));
+  [1,2,3].forEach(n=>insertTransaction(record(n)));
+  const refused=readGatewayHistory(target)!;
+  expect(refused.meter!.tokenId).toBe(0);
+  const accepted=readGatewayHistory(target)!;
+  expect(accepted.meter!.tokenId).toBe(7);
+  expect(accepted.transactions.map(r=>r.nonce)).toEqual([1,2,3]);
+  acknowledgeGatewayHistory(target,accepted);
+  expect(pruneGatewayHistory(target,7,3)).toBe(3);
+  // Only the refused meter is left, and it is still offered (it is never dropped).
+  expect(readGatewayHistory(target)!.meter!.tokenId).toBe(0);
+  expect(readGatewayHistory(target)!.meter!.tokenId).toBe(0);
+});
