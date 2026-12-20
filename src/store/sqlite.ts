@@ -286,6 +286,21 @@ export function recordMeterTransaction(publicKey: string, record: TransactionRec
   })();
 }
 
+/** Persist a reading that may fill a nonce gap: the meter's latest nonce only ever rises. */
+export function recordMeterReading(publicKey: string, record: TransactionRecord): void {
+  db.transaction(() => {
+    createTransactionQuery.run(record);
+    const result = db.prepare(`UPDATE meters SET latestNonce = MAX(latestNonce, ?) WHERE publicKey = ? AND tokenId = ?`)
+      .run(record.nonce, publicKey, record.identifier);
+    if (result.changes !== 1) throw new Error('Meter was not found');
+  })();
+}
+
+/** Stored reading nonces above `nonce` for one meter, ascending. */
+export function getMeterNoncesAfter(tokenId: number, nonce: number): number[] {
+  return db.prepare(`SELECT nonce FROM transactions WHERE identifier = ? AND nonce > ? ORDER BY nonce`).pluck().all(tokenId, nonce) as number[];
+}
+
 export function getAllTransactionRecords(): TransactionRecord[] {
   try {
     const results = db.prepare(`SELECT * FROM transactions`).all() as TransactionRecord[];

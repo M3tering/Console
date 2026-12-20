@@ -85,3 +85,16 @@ test('batches take turns between meters, so a meter central keeps refusing does 
   expect(readGatewayHistory(target)!.meter!.tokenId).toBe(0);
   expect(readGatewayHistory(target)!.meter!.tokenId).toBe(0);
 });
+
+test('a gap-filling reading is stored below the latest nonce, which never goes down', async () => {
+  const { recordMeterReading, getMeterNoncesAfter } = await import('../../src/store/sqlite');
+  [210,211].forEach(n=>insertTransaction(record(n)));
+  recordMeterReading(meter.publicKey, record(212));
+  expect(getMeterByTokenId(7)!.latestNonce).toBe(212);
+  recordMeterReading(meter.publicKey, record(206));
+  expect(getMeterByTokenId(7)!.latestNonce).toBe(212);
+  expect(getMeterNoncesAfter(7, 205)).toEqual([206,210,211,212]);
+  expect(()=>recordMeterReading(meter.publicKey, record(206))).toThrow();
+  expect(()=>recordMeterReading(`0x${'ee'.repeat(32)}`, record(207))).toThrow('Meter was not found');
+  expect(getMeterNoncesAfter(7, 205)).toEqual([206,210,211,212]);
+});

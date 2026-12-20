@@ -7,7 +7,7 @@ import { managedBilling } from '../central/billing-context';
 import { encode } from '../lib/encode';
 import {
   getAllTransactionRecords, getMeterByDevEui, getMeterByPublicKey,
-  getTransactionByNonce, getReplyTransaction, recordMeterTransaction, saveMeter, updateMeterDevEui, updateMeterNonce,
+  getTransactionByNonce, getReplyTransaction, recordMeterTransaction, recordMeterReading, getMeterNoncesAfter, saveMeter, updateMeterDevEui, updateMeterNonce,
 } from '../store/sqlite';
 import type { State, TransactionRecord } from '../types';
 import { decodePayload } from '../lib/decode';
@@ -16,7 +16,8 @@ import { runHook, notifyHook, verifyPayloadSignature } from '../lib/utils';
 import { getLatestTransactionNonce } from '../lib/sync';
 import { createMeterLogger, createLogger } from '../utils/logger';
 import { describeReport, describeReply, errorText } from '../utils/report-log';
-import { meterIdFromPublicKeyContractCall } from '../utils/contracts';
+import { meterIdFromPublicKeyContractCall, meterLatestNonceContractCall } from '../utils/contracts';
+import { resumePoint } from '../lib/nonce-gaps';
 
 const logger = createLogger('[mqtt]');
 const deviceLocks = new Set<string>();
@@ -123,21 +124,45 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     }
     const meter = getMeterByPublicKey(key);
     if (!meter) throw new Error('Meter not found');
-    const expectedNonce = meter.latestNonce + 1;
+    // Central and standalone hold a meter's whole history, so they can tell a nonce gap (see
+    // resumePoint) and send the meter back to fill it. A gateway sees only part of the history: there
+    // a hole is normal, so it keeps continuing after the highest stored nonce.
+    let position = { resume: meter.latestNonce, gap: false }, chain = -1;
+    if (process.env.CONSOLE_ROLE !== 'gateway') {
+      try {
+        chain = await meterLatestNonceContractCall(meter.tokenId);
+        position = resumePoint(chain, meter.latestNonce, getMeterNoncesAfter(meter.tokenId, chain));
+      } catch { log.warn('Could not read the meter nonce on chain; continuing after the highest stored nonce.'); }
+    }
+    const expectedNonce = position.resume + 1;
     let newTransaction = false;
+    // The meter takes a nonce only when it asks for one (nonce 0), which it does after several reports
+    // go unanswered. So a meter is steered by leaving its out-of-place reports unanswered until it asks.
+    let outcome = '';
     if (decoded.nonce === expectedNonce) {
       const record: TransactionRecord = { nonce: decoded.nonce, identifier: meter.tokenId, receivedAt: Date.now(), raw: transaction.toString('hex') };
       // Acknowledgement means both the transaction and its nonce are durable.
-      recordMeterTransaction(key, record);
+      if (position.gap) {
+        recordMeterReading(key, record);
+        // Once the gap closes the meter's next nonce is already held: that report goes unanswered
+        // until the meter asks, and it is then sent past the readings already held.
+        const next = resumePoint(chain, Math.max(meter.latestNonce, decoded.nonce), getMeterNoncesAfter(meter.tokenId, chain)).resume;
+        outcome = next !== decoded.nonce ? `; nonce gap closed, the meter continues after ${next} once it asks for its nonce`
+          : `; filling a nonce gap (meter ${meter.tokenId} on chain at ${chain})`;
+      } else recordMeterTransaction(key, record);
       newTransaction = true;
     } else if (decoded.nonce !== 0) {
       const previous = getReplyTransaction(decoded.nonce, meter.tokenId);
-      if (decoded.nonce !== meter.latestNonce || !previous || decoded.energy < decodePayload(Buffer.from(previous.raw, 'hex')).energy) {
-        throw new Error(`Invalid nonce. Expected ${expectedNonce}, got ${decoded.nonce}`);
-      }
+      const repeat = !!previous && decoded.energy >= decodePayload(Buffer.from(previous.raw, 'hex')).energy &&
+        (decoded.nonce === meter.latestNonce || (position.gap && decoded.nonce <= position.resume));
       // A lost acknowledgment may leave the same signed accumulator increasing.
       // Re-acknowledge the durable transaction; never store/bill it twice.
       // Additional uncollected energy is not silently rewritten into that transaction.
+      if (!repeat) {
+        throw new Error(position.gap
+          ? `Nonce ${decoded.nonce} is past a nonce gap (meter ${meter.tokenId} on chain at ${chain}); unanswered until the meter asks for its nonce, then it continues after ${position.resume}`
+          : `Invalid nonce. Expected ${expectedNonce}, got ${decoded.nonce}`);
+      }
     }
     let is_on = false;
     try { is_on = await runHook('isOnStateCompute', meter.tokenId); }
@@ -146,9 +171,9 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
       void notifyHook('onIsOnStateComputeError', meter.tokenId, error);
     }
     void notifyHook('onIsOnStateComputed', meter.tokenId, is_on);
-    const state = decoded.nonce === 0 ? { nonce: meter.latestNonce, is_on } : { is_on };
-    log.info(newTransaction ? `Reading recorded: meter ${meter.tokenId} nonce ${decoded.nonce}`
-      : decoded.nonce === 0 ? `Meter ${meter.tokenId} asked for its nonce (latest ${meter.latestNonce})`
+    const state = decoded.nonce === 0 ? { nonce: position.resume, is_on } : { is_on };
+    log.info(newTransaction ? `Reading recorded: meter ${meter.tokenId} nonce ${decoded.nonce}${outcome}`
+      : decoded.nonce === 0 ? `Meter ${meter.tokenId} asked for its nonce (continue after ${position.resume}${position.gap ? `, nonce gap after ${position.resume}` : ''})`
       : `Repeat of meter ${meter.tokenId} nonce ${decoded.nonce}: acknowledged, not billed again`);
     try {
       const bytes = encode(state as State, decoded.extensions.latitude ?? 0, decoded.extensions.longitude ?? 0);

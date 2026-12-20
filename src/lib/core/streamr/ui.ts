@@ -1,10 +1,10 @@
 import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
 import { meterLatestNonceContractCall } from "../../../utils/contracts";
-import { publishStream } from "./transport";
-import { managedRole, publishManaged } from '../../../central/distribution';
+import { publishStreams } from "./transport";
+import { managedRole } from '../../../central/distribution';
 import { lastPublish, recordPublish } from './state';
-import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, TransactionRecord, UIStatusContext } from "../../../types";
+import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, UIStatusContext } from "../../../types";
 
 import { createLogger } from "../../../utils/logger";
 
@@ -88,12 +88,8 @@ export default class implements UIHooks {
           }
 
           try {
-            await Promise.all(
-              this.streamIds.map(async (streamId) => {
-                logger.info(`Publishing to stream: ${streamId}`);
-                await this.publishToStreamr(streamId, pendingTransactions);
-              }),
-            );
+            logger.info(`Publishing to stream(s): ${this.streamIds.join(', ')}`);
+            await publishStreams(this.streamIds, pendingTransactions);
 
             recordPublish("success", pendingTransactions.length);
 
@@ -150,9 +146,5 @@ export default class implements UIHooks {
     };
   }
 
-  private async publishToStreamr(streamId: string, pendingTransactions: TransactionRecord[]) {
-    if (managedRole()) return publishManaged(`streamr:${streamId}`, pendingTransactions, records => publishStream(streamId, records));
-    return publishStream(streamId, pendingTransactions);
-  }
 
 }

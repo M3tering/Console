@@ -15,7 +15,7 @@ test.each(['prover', 'streamr'])('%s cron waits for a synchronized batch before 
   jest.clearAllMocks();
   const Module = require(`../../src/lib/core/${type}`).default;
   const extension = new Module();
-  const method = type === 'prover' ? 'sendPendingTransactionsToProver' : 'publishPendingTransactionsToStreamr';
+  const method = type === 'prover' ? 'sendPendingTransactionsToProver' : 'publishActions';
   const deliver = jest.spyOn(extension, method).mockResolvedValue({ text: async () => 'ok' });
   let resume!: (records: any[]) => void;
   (getSyncedPendingTransactions as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
@@ -25,5 +25,6 @@ test.each(['prover', 'streamr'])('%s cron waits for a synchronized batch before 
   expect(deliver).not.toHaveBeenCalled();
   const records = [{ nonce: 3, identifier: 42, raw: 'abc', receivedAt: 1 }];
   resume(records); await running;
-  expect(deliver).toHaveBeenCalledWith(type === 'prover' ? 'https://prover.example' : 'test-stream', records);
+  if (type === 'prover') expect(deliver).toHaveBeenCalledWith('https://prover.example', records);
+  else expect(deliver).toHaveBeenCalledWith(records);
 });
