@@ -1,3 +1,4 @@
+import type { BatchTransactionPayload } from '../types';
 import cron from 'node-cron';
 import { contractsReady, rollup } from '../services/contracts';
 import {
@@ -60,7 +61,8 @@ export async function collectRegister(data: Buffer, devEui: string, suppliedId?:
   if (recordRegister(reading, key)) void notifyHook('onRegister', reading);
 }
 
-export async function rebroadcastRegisters() {
+export async function unsettledRegisters() {
+  const readings: BatchTransactionPayload[] = [];
   await contractsReady();
   for (const reading of pendingRegisters()) {
     const id = reading.m3ter_id;
@@ -76,12 +78,29 @@ export async function rebroadcastRegisters() {
       // A previously authenticated reading can still be relayed during an RPC outage.
       log.warn('Deferring register pruning for meter ' + id);
     }
-    await notifyHook('onRegister', {m3ter_id: id, message: reading.message});
+    readings.push({ m3ter_id: id, message: reading.message });
   }
+  return readings;
+}
+
+export async function rebroadcastRegisters() {
+  const readings = await unsettledRegisters();
+  if (!readings.length) return;
+  // Start scheduled transports once, independently of slow HTTP or Waku deliveries.
+  const scheduled = notifyHook('onRegisterBatch', readings);
+  for (const reading of readings) await notifyHook('onRegister', reading);
+  await scheduled;
 }
 
 export function startRegisters() {
-  const run = () => rebroadcastRegisters().catch(() => log.error('Register rebroadcast deferred'));
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try { await rebroadcastRegisters(); }
+    catch { log.error('Register rebroadcast deferred'); }
+    finally { running = false; }
+  };
   cron.schedule(process.env.ACTION_REBROADCAST_CRON || '0 * * * *', run, {name:'registers', noOverlap:true});
   void run();
 }

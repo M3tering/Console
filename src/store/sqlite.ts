@@ -21,6 +21,11 @@ let updateMeterDevEuiQuery: DatabaseStatementType;
 let createTransactionQuery: DatabaseStatementType;
 let getTransactionByNonceQuery: DatabaseStatementType;
 
+/** The meter each target's last history batch came from. Batches take turns between meters, so a
+ * meter central keeps refusing (for example one whose key the contract has since moved to another
+ * token) cannot hold every other meter's history, and with it pruning, on the gateway forever. */
+const historyTurn = new Map<string, number>();
+
 /**
  * setup database
  *
@@ -28,6 +33,7 @@ let getTransactionByNonceQuery: DatabaseStatementType;
  */
 export default function setupDatabase(databaseName = "m3tering.db") {
   if (db?.open) db.close();
+  historyTurn.clear();
   fs.mkdirSync("./.data", { recursive: true });
   db = new Database(`./.data/${databaseName}`, {});
   if(process.env.CONSOLE_ROLE==='central'||process.env.CONSOLE_ROLE==='gateway'){
@@ -49,7 +55,12 @@ export default function setupDatabase(databaseName = "m3tering.db") {
     target TEXT NOT NULL, identifier INTEGER NOT NULL, nonce INTEGER NOT NULL, raw TEXT NOT NULL,
     PRIMARY KEY(target, identifier, nonce));
     CREATE TABLE IF NOT EXISTS gateway_reply_checkpoints (
-    identifier INTEGER PRIMARY KEY, nonce INTEGER NOT NULL, receivedAt INTEGER NOT NULL, raw TEXT NOT NULL);`);
+    identifier INTEGER PRIMARY KEY, nonce INTEGER NOT NULL, receivedAt INTEGER NOT NULL, raw TEXT NOT NULL);
+    -- Lookups by meter. Without these every per-meter prune, history read and DevEUI lookup
+    -- scanned the whole table, which grows with every reading central keeps.
+    CREATE INDEX IF NOT EXISTS transactions_by_meter ON transactions(identifier, nonce);
+    CREATE INDEX IF NOT EXISTS meters_by_token ON meters(tokenId);
+    CREATE INDEX IF NOT EXISTS meters_by_deveui ON meters(devEui);`);
   prepareQueries();
 }
 
@@ -284,6 +295,21 @@ export function recordMeterTransaction(publicKey: string, record: TransactionRec
   })();
 }
 
+/** Persist a reading that may fill a nonce gap: the meter's latest nonce only ever rises. */
+export function recordMeterReading(publicKey: string, record: TransactionRecord): void {
+  db.transaction(() => {
+    createTransactionQuery.run(record);
+    const result = db.prepare(`UPDATE meters SET latestNonce = MAX(latestNonce, ?) WHERE publicKey = ? AND tokenId = ?`)
+      .run(record.nonce, publicKey, record.identifier);
+    if (result.changes !== 1) throw new Error('Meter was not found');
+  })();
+}
+
+/** Stored reading nonces above `nonce` for one meter, ascending. */
+export function getMeterNoncesAfter(tokenId: number, nonce: number): number[] {
+  return db.prepare(`SELECT nonce FROM transactions WHERE identifier = ? AND nonce > ? ORDER BY nonce`).pluck().all(tokenId, nonce) as number[];
+}
+
 export function getAllTransactionRecords(): TransactionRecord[] {
   try {
     const results = db.prepare(`SELECT * FROM transactions`).all() as TransactionRecord[];
@@ -328,14 +354,17 @@ export function getReplyTransaction(nonce: number, identifier: number): Transact
       .get(identifier, nonce) as TransactionRecord | undefined) ?? null;
 }
 
-/** One meter per bounded batch; ascending nonces let central fill old gaps first. */
+/** One meter per bounded batch; ascending nonces let central fill old gaps first.
+ * Batches take turns between meters (see historyTurn). */
 export function readGatewayHistory(target: string): BillingSnapshot | null {
-  const first = db.prepare(`SELECT t.identifier FROM transactions t
+  const next = (after: number) => db.prepare(`SELECT t.identifier FROM transactions t
     JOIN meters m ON m.tokenId=t.identifier
-    WHERE NOT EXISTS (SELECT 1 FROM gateway_history_receipts r
+    WHERE t.identifier>? AND NOT EXISTS (SELECT 1 FROM gateway_history_receipts r
       WHERE r.target=? AND r.identifier=t.identifier AND r.nonce=t.nonce AND r.raw=t.raw)
-    ORDER BY t.identifier,t.nonce LIMIT 1`).get(target) as {identifier:number} | undefined;
+    ORDER BY t.identifier,t.nonce LIMIT 1`).get(after, target) as {identifier:number} | undefined;
+  const first = next(historyTurn.get(target) ?? -1) ?? next(-1);
   if (!first) return null;
+  historyTurn.set(target, first.identifier);
   const meter = getMeterByTokenIdQuery.get(first.identifier) as MeterRecord;
   const transactions = db.prepare(`SELECT t.* FROM transactions t WHERE t.identifier=? AND NOT EXISTS
     (SELECT 1 FROM gateway_history_receipts r WHERE r.target=? AND r.identifier=t.identifier AND r.nonce=t.nonce AND r.raw=t.raw)
@@ -382,7 +411,8 @@ export function pruneTransactionsBefore(nonce: number, meterNumber: number) {
     const result = db
       .prepare(`DELETE FROM transactions WHERE identifier = ? AND nonce < ?`)
       .run(meterNumber, nonce);
-    logger.info(
+    // Runs for every meter on each catch-up pass; only report actual deletions.
+    if (result.changes) logger.info(
       `Pruned ${result.changes} transactions for meter ${meterNumber} with nonce < ${nonce}`
     );
   } catch (err: any) {
@@ -395,7 +425,8 @@ export function pruneTransactionsAfter(nonce: number, meterNumber: number) {
     const result = db
       .prepare(`DELETE FROM transactions WHERE identifier = ? AND nonce > ?`)
       .run(meterNumber, nonce);
-    logger.info(
+    // Runs for every meter on each catch-up pass; only report actual deletions.
+    if (result.changes) logger.info(
       `Pruned ${result.changes} transactions for meter ${meterNumber} with nonce > ${nonce}`
     );
   } catch (err: any) {

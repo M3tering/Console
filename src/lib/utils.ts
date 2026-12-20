@@ -87,7 +87,11 @@ export async function distributeManaged(records: TransactionRecord[]): Promise<v
   async function deliver(extension: Hooks, index: number) {
     const publish = extension.onTransactionDistribution;
     if (!publish) return;
-    for (const record of records) {
+    for (const [position, record] of records.entries()) {
+      // Central's catch-up pass can offer tens of thousands of readings. Awaiting an
+      // already-settled publication never returns to the event loop, so yield now and
+      // then: HTTP requests and gateway frames are served while the pass continues.
+      if (position && position % 200 === 0) await new Promise(resolve => setImmediate(resolve));
       try {
         await publishManaged(`hook:${defaultConfigurations.modules[index]}`, [record], async () =>
           publish.call(extension, record.identifier, decodePayload(Buffer.from(record.raw, 'hex')), records));

@@ -11,8 +11,10 @@
     <header class="gw-menu-head"><div><h2 id="gateway-menu-title">Gateways</h2><p id="gateway-menu-summary">Loading…</p></div><button id="gateway-menu-close" class="quiet-button" aria-label="Close gateway menu">×</button></header>
     <div id="gateway-current" class="gw-current" role="status"></div>
     <p class="gw-menu-label" id="gateway-options-label">Work on</p>
+    <div class="gw-search-box"><label class="sr-only" for="gateway-search">Find a gateway</label><input id="gateway-search" class="gw-search" type="search" placeholder="Find a gateway by name or ID" autocomplete="off" spellcheck="false" maxlength="100" aria-controls="gateway-options"></div>
     <div id="gateway-options" class="gw-options" role="listbox" aria-labelledby="gateway-options-label"></div>
-    <footer class="gw-menu-foot"><button id="manage-gateways" class="nes-btn">Manage gateways</button></footer>
+    <div id="gateway-options-more" class="gw-more" hidden></div>
+    <footer class="gw-menu-foot"><button id="new-gateway" class="nes-btn" type="button">New gateway</button><button id="manage-gateways" class="nes-btn">Manage gateways</button></footer>
   </section>
   <div id="account-menu" class="account-menu" role="menu" aria-labelledby="account-menu-button" hidden>
     <div class="account-menu-head"><span class="account-avatar is-large" id="account-menu-initial" aria-hidden="true">·</span><div><strong id="account-menu-name">Account</strong><small>Central workspace</small></div></div>
@@ -22,10 +24,20 @@
   <dialog id="gateway-dialog" aria-labelledby="gateway-dialog-title">
     <header class="gw-header"><div><span class="eyebrow">CENTRAL WORKSPACE</span><h2 id="gateway-dialog-title">Gateways</h2><p id="gateway-summary" class="gw-summary">Loading gateways…</p></div><button id="gateway-dialog-close" class="quiet-button" aria-label="Close gateway management">×</button></header>
     <section class="gw-add" aria-labelledby="gateway-add-title"><div><h3 id="gateway-add-title">Add a gateway</h3><p>Name it after its site so it's easy to find. You'll get a one-time token to install on the gateway.</p></div><form id="gateway-create"><label class="sr-only" for="gateway-name">Gateway name</label><input id="gateway-name" name="name" class="nes-input" required maxlength="100" autocomplete="off" placeholder="e.g. Rooftop, Block A"><button class="nes-btn is-primary">Add gateway</button></form></section>
-    <section id="gateway-enrollment" class="gw-enrollment" hidden aria-labelledby="gateway-enrollment-title"><div class="gw-enrollment-head"><h3 id="gateway-enrollment-title">Connect <span id="gateway-enrollment-name">your gateway</span></h3><span id="gateway-enrollment-expiry" class="gw-pill"></span></div><ol class="gw-steps"><li><span>Add these lines to the gateway's <code>.env</code></span><div class="gw-token"><code><span class="gw-token-line"><span class="gw-token-key">CONSOLE_ROLE=</span>gateway</span><span class="gw-token-line"><span class="gw-token-key">CENTRAL_URL=</span><span id="gateway-enrollment-url"></span></span><span class="gw-token-line"><span class="gw-token-key">AGENT_ENROLLMENT_TOKEN=</span><span id="gateway-enrollment-token"></span></span></code><button id="gateway-copy-token" class="nes-btn" type="button">Copy</button></div></li><li><span>In the gateway's Console folder, run</span><code class="gw-command">./auto-compose.sh</code></li><li><span>When it shows <strong>Online</strong> below, delete the token line. It works once and expires in ten minutes.</span></li></ol><button id="gateway-enrollment-dismiss" class="nes-btn" type="button">Done</button></section>
+    <section id="gateway-enrollment" class="gw-enrollment" hidden aria-labelledby="gateway-enrollment-title"><div class="gw-enrollment-head"><h3 id="gateway-enrollment-title">Connect <span id="gateway-enrollment-name">your gateway</span></h3><span id="gateway-enrollment-expiry" class="gw-pill"></span></div><ol class="gw-steps"><li><span>Add these lines to the gateway's <code>.env</code></span><div class="gw-token"><code><span class="gw-token-line"><span class="gw-token-key">CONSOLE_ROLE=</span>gateway</span><span class="gw-token-line"><span class="gw-token-key">CENTRAL_URL=</span><span id="gateway-enrollment-url"></span></span><span class="gw-token-line"><span class="gw-token-key">AGENT_ENROLLMENT_TOKEN=</span><span id="gateway-enrollment-token"></span></span></code><button id="gateway-copy-token" class="nes-btn" type="button">Copy</button></div></li><li><span>In the gateway's Console folder, run</span><code class="gw-command">./auto-compose.sh</code></li><li><span>When it shows <strong>Online</strong> below, delete the token line. It works once and expires in 30 minutes.</span></li></ol><button id="gateway-enrollment-dismiss" class="nes-btn" type="button">Done</button></section>
     <p id="gateway-error" role="alert"></p>
-    <h3 class="gw-list-title">Your gateways</h3>
-    <div id="gateway-list"></div>
+    <section id="gateway-release" class="gw-release" aria-labelledby="gateway-release-title">
+      <div class="gw-release-text"><h3 id="gateway-release-title">Updates</h3><p id="gateway-release-status">Checking for the latest build…</p></div>
+      <div class="gw-release-actions"><button id="gateway-release-check" class="nes-btn" type="button">Check now</button>
+        <button id="gateway-update-selected" class="nes-btn" type="button" disabled>Update selected</button>
+        <button id="gateway-update-all" class="nes-btn is-primary" type="button" disabled>Update all</button></div>
+      <p id="gateway-release-result" class="gw-release-result" role="status"></p>
+    </section>
+    <div class="gw-list-head"><h3 class="gw-list-title">Your gateways</h3>
+      <div class="gw-filters"><label class="sr-only" for="gateway-list-search">Search gateways</label><input id="gateway-list-search" class="nes-input gw-search" type="search" placeholder="Search by name or ID" autocomplete="off" spellcheck="false" maxlength="100">
+        <label class="sr-only" for="gateway-list-status">Show</label><select id="gateway-list-status" class="gw-status-filter"><option value="">All</option><option value="online">Online</option><option value="offline">Offline</option><option value="pending">Waiting to connect</option><option value="revoked">Access revoked</option></select></div></div>
+    <div id="gateway-list" aria-live="polite"></div>
+    <nav id="gateway-pager" class="gw-pager" aria-label="Gateway pages" hidden><button id="gateway-prev" class="nes-btn" type="button">Previous</button><span id="gateway-range"></span><button id="gateway-next" class="nes-btn" type="button">Next</button></nav>
     <p class="gw-note">Uncertain replies are held for reconciliation. A newer report supersedes an older unresolved reply; uncertainty never sends a relay command.</p>
   </dialog>
   <dialog id="account-dialog" aria-labelledby="account-dialog-title">

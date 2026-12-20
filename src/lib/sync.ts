@@ -14,7 +14,7 @@ import {
 } from '../services/contracts';
 import { ZeroAddress } from 'ethers';
 import { retry } from './utils';
-import type { VerifierInfo } from '../types';
+import type { TransactionRecord, VerifierInfo } from '../types';
 import { meterLatestNonceContractCall } from '../utils/contracts';
 import { createLogger } from '../utils/logger';
 
@@ -217,5 +217,27 @@ async function pendingTransactions(readOnly: boolean) {
     try { const nonce = readOnly ? await meterLatestNonceContractCall(meter.tokenId, 'finalized') : await pruneAndSyncOnchain(meter.publicKey); synced.set(meter.tokenId, nonce); }
     catch (error) { logger.error(`Could not synchronize meter ${meter.tokenId}:`, error); }
   }
-  return getAllTransactionRecords().filter(record => synced.has(record.identifier) && record.nonce > synced.get(record.identifier)!);
+  const pending = getAllTransactionRecords().filter(record => synced.has(record.identifier) && record.nonce > synced.get(record.identifier)!);
+  // A gateway holds only part of each meter's history, so a hole in its view is not a gap.
+  return readOnly ? pending : contiguousFromChain(pending, synced);
+}
+
+/** Readings past a nonce gap cannot be proven until the gap is filled, so publishing them only
+ * repeats work the prover cannot use. Keep, per meter, the unbroken run that follows the chain. */
+export function contiguousFromChain(records: TransactionRecord[], chain: Map<number, number>): TransactionRecord[] {
+  const byMeter = new Map<number, TransactionRecord[]>();
+  for (const record of records) {
+    const group = byMeter.get(record.identifier);
+    if (group) group.push(record);
+    else byMeter.set(record.identifier, [record]);
+  }
+  const kept: TransactionRecord[] = [];
+  for (const [meter, list] of byMeter) {
+    let next = chain.get(meter)! + 1;
+    for (const record of list.sort((a, b) => a.nonce - b.nonce)) {
+      if (record.nonce !== next) break;
+      kept.push(record); next++;
+    }
+  }
+  return kept;
 }

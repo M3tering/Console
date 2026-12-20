@@ -1,11 +1,12 @@
 import { streamrStreamIds } from '../../modules';
 import cron from 'node-cron';
 import { getSyncedPendingTransactions } from '../../sync';
-import { getTransactionByNonce } from '../../../store/sqlite';
-import type { BatchTransactionPayload, DecodedPayload, Hooks, TransactionRecord } from '../../../types';
-import { publishStream, publishBatch } from './transport';
+import type { BatchTransactionPayload, Hooks, TransactionRecord } from '../../../types';
+import { publishRegisters, publishStreams } from './transport';
 import { recordPublish } from './state';
 
+/** Streamr receives readings only on the publication schedule (and from Publish Now), in batches,
+ * never one by one as they arrive: each run starts a Streamr node, and that costs CPU and bandwidth. */
 export default class implements Hooks {
   private streamIds = streamrStreamIds();
 
@@ -17,24 +18,16 @@ export default class implements Hooks {
       if (pending.length) await this.publishActions(pending);
     }, { name: 'streamr-publish-pending-transactions', noOverlap: true });
   }
-  async onTransactionDistribution(id: number, current: DecodedPayload) {
-    const record = getTransactionByNonce(current.nonce, id);
-    if (record) await this.publishActions([record]);
-  }
-  async publishPendingTransactionsToStreamr(id: string, records: TransactionRecord[]) {
-    await publishStream(id, records);
-  }
-  async onRegister(reading: BatchTransactionPayload) {
-    const results = await Promise.allSettled(this.streamIds.map(id => publishBatch(id, [reading])));
-    if (results.some(result => result.status === 'rejected')) throw new Error('Register publication failed');
+  async onRegisterBatch(readings: BatchTransactionPayload[]) {
+    if (!this.streamIds.length || !readings.length) return;
+    try { await publishRegisters(this.streamIds, readings); }
+    catch (error) { recordPublish('error'); throw error; }
+    recordPublish('success', readings.length);
   }
   async publishActions(records: TransactionRecord[]) {
     if (!this.streamIds.length) return;
-    const results = await Promise.allSettled(this.streamIds.map(id => this.publishPendingTransactionsToStreamr(id, records)));
-    if (results.some(result => result.status === 'rejected')) {
-      recordPublish('error');
-      throw new Error('Streamr publication failed for one or more streams');
-    }
+    try { await publishStreams(this.streamIds, records); }
+    catch (error) { recordPublish('error'); throw error; }
     recordPublish('success', records.length);
   }
 }

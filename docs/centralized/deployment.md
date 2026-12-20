@@ -81,7 +81,7 @@ in this directory, never the image.
 
 Log into central, open Manage gateways, create the test gateway, and copy its
 one-time enrollment token into `AGENT_ENROLLMENT_TOKEN` in the gateway's protected
-`.env`. Tokens expire after ten minutes and are single use. Then:
+`.env`. Tokens expire after 30 minutes and are single use. Then:
 
 ```sh
 docker compose -f compose.gateway.yaml pull
@@ -115,11 +115,12 @@ gateway's `central_hostkeys` record. Do not routinely disable host-key validatio
 ## Optional signed updater
 
 Only `compose.updater.yaml` mounts Docker. The agent never receives Docker access.
-To enable remote updates, add this to the gateway's protected `.env` and run
-`./auto-compose.sh`:
+Remote updates are on by default: `./auto-compose.sh` starts the updater on every
+gateway whose checkout has a GitHub `origin` remote. To turn them off, add this to
+the gateway's protected `.env` and run `./auto-compose.sh`:
 
 ```dotenv
-REMOTE_UPDATES_ENABLED=true
+REMOTE_UPDATES_ENABLED=false
 # Optional: UPDATER_ALLOWED_REFS (default refs/heads/main), UPDATER_RECONNECT_TIMEOUT_MS
 ```
 
@@ -142,17 +143,28 @@ updater pulls/restarts anything. The workflow attests each published platform an
 manifest, never pull-request builds. An unsigned/wrongly signed digest is refused.
 The updater itself is owner-installed and is not replaced remotely.
 
-In central gateway controls, enter the selected release's immutable image digest
-and confirm restarting the pair. Queued work can be cancelled before execution.
+In central's gateway list, **Update**, **Update selected** and **Update all** send
+the digest that `ghcr.io/<owner>/<repo>:main` points at (central asks GHCR; set
+`CENTRAL_RELEASE_TAG` on central to follow another tag). Under a card, **Update
+history and a specific build** takes any other signed digest. Jobs for offline
+gateways wait on central and are delivered when they reconnect. Queued work can
+be cancelled before execution while the gateway is online.
 The updater replaces Console and agent together, keeping project, `.env`, data,
 credentials and volumes. It records the previous image ID before replacement.
-Failed readiness or no authenticated agent reconnect within the configured window
-rolls back; interrupted replacement rolls back on updater restart. Failed digests
-are blocked from automatic retry. No general shell command/script is accepted.
+Failed readiness, or no authenticated agent reconnect within the configured window,
+rolls back, unless the new agent reported that central is unreachable for network
+reasons (DNS, no route, timeout) and the pair is still healthy at the deadline: then
+the update stands and its result reaches central when the link returns. Signature
+checks and downloads are retried for about 8 minutes; a check or download
+interrupted by a restart starts again (up to 3 times). Those failures change nothing
+and don't block the digest. Interrupted replacement rolls back on updater restart,
+and digests that failed after replacement are blocked from automatic retry. No general shell command/script is accepted.
 
 Set `REMOTE_UPDATES_ENABLED=false` locally and rerun `./auto-compose.sh` (or restart only the updater) to disable
-remote updates; central cannot override this. Rollout is manual, one gateway at a
-time; there is no automatic latest-main scheduler. A remote update does not rewrite
+remote updates; central cannot turn them back on. Rollout starts when an administrator
+presses an update button; the signed updater has no scheduler of its own. To follow
+`main` with no clicks, use the update timer in the
+[deployment guide](../deployment-guide.md#automatic-updates); it leaves digest-pinned Consoles alone. A remote update does not rewrite
 `.env` image preferences: record/pin a successful image there before a later manual
 Compose recreation. Review each target digest before retrying a failed release.
 

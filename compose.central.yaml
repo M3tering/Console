@@ -13,16 +13,21 @@ services:
       CONSOLE_ROLE: central
       CONSOLE_HOST: 127.0.0.1
       CENTRAL_TRUSTED_PROXIES: 127.0.0.1,::1
+      # Gateways are offered the newest build of this image tag. auto-compose.sh sets the repository
+      # from the checkout's GitHub remote, the same one gateway updaters trust.
+      CENTRAL_RELEASE_REPOSITORY: ${UPDATER_IMAGE_REPOSITORY:-}
+      CENTRAL_RELEASE_TAG: ${CENTRAL_RELEASE_TAG:-main}
     volumes:
       - ./.data:/opt/app/.data
       - console_extension_sources:/opt/app/src/extensions
       - console_extension_builds:/opt/app/dist/extensions
     healthcheck:
       test: [CMD, node, scripts/healthcheck.cjs]
-      interval: 5s
+      # Each check starts a Node process: every 5 s cost a single-core host noticeable CPU.
+      interval: 30s
       timeout: 4s
       start_period: 30s
-      retries: 24
+      retries: 4
   tls-proxy:
     image: caddy:2-alpine
     network_mode: host
@@ -34,6 +39,9 @@ services:
     environment:
       CENTRAL_DOMAIN: ${CENTRAL_DOMAIN:?Set a DNS name for central TLS}
       CONSOLE_PORT: ${PORT:-3000}
+      # Set by ./auto-compose.sh from the Caddyfile's contents: a changed Caddyfile recreates
+      # the proxy (a bind-mounted file replaced by git pull is otherwise not seen by it).
+      CADDYFILE_REVISION: ${CADDYFILE_REVISION:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - console_tls_data:/data

@@ -98,7 +98,7 @@ case "$role" in
     require_chirpstack
     if ! has_credential && [[ -z "$(env_value AGENT_ENROLLMENT_TOKEN)" ]]; then
       echo 'This gateway is not enrolled yet. On central open Gateways, add this gateway, and paste its' >&2
-      echo 'AGENT_ENROLLMENT_TOKEN=... line into .env. The token expires after ten minutes.' >&2; exit 2
+      echo 'AGENT_ENROLLMENT_TOKEN=... line into .env. The token expires after 30 minutes.' >&2; exit 2
     fi ;;
   *) echo 'CONSOLE_ROLE in .env must be standalone, central or gateway.' >&2; exit 2 ;;
 esac
@@ -139,14 +139,24 @@ for file in "${configured_files[@]}"; do
   compose+=(-f "$file")
   compose_file+=":$file"
 done
-# Gateways: run the signed updater when the owner enabled it, or keep an existing one current.
+# Gateways run the signed updater, so central can update them, unless .env says
+# REMOTE_UPDATES_ENABLED=false. An existing updater is kept and told the setting, so turning it off applies.
+remote_updates=$(env_value REMOTE_UPDATES_ENABLED)
+[[ -z "$remote_updates" || "$remote_updates" =~ ^(true|false)$ ]] || { echo 'REMOTE_UPDATES_ENABLED in .env must be true or false.' >&2; exit 2; }
 manage_updater=false
-if [[ "$role" == gateway ]] && { [[ "$(env_value REMOTE_UPDATES_ENABLED)" == true ]] ||
-    [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=updater)" ]]; }; then
-  [[ -n "$repo_image" ]] || { echo 'Remote updates need a GitHub origin remote: the updater only trusts images signed by that repository.' >&2; exit 2; }
-  manage_updater=true
-  export COMPOSE_PROJECT_NAME="$project" UPDATER_DEPLOY_DIRECTORY="$PWD"
-  compose+=(-f compose.updater.yaml)
+if [[ "$role" == gateway ]]; then
+  existing_updater=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=updater)
+  if [[ "$remote_updates" != false || -n "$existing_updater" ]]; then
+    if [[ -n "$repo_image" ]]; then
+      manage_updater=true
+      export REMOTE_UPDATES_ENABLED="${remote_updates:-true}" COMPOSE_PROJECT_NAME="$project" UPDATER_DEPLOY_DIRECTORY="$PWD"
+      compose+=(-f compose.updater.yaml)
+    elif [[ "$remote_updates" == true || -n "$existing_updater" ]]; then
+      echo 'Remote updates need a GitHub origin remote: the updater only trusts images signed by that repository.' >&2; exit 2
+    else
+      echo 'Note: remote updates are off because this checkout has no GitHub origin remote (the updater only trusts images signed by that repository).'
+    fi
+  fi
 fi
 old_container=$("${compose[@]}" ps -aq console | head -1)
 old_id='' old_role=''
@@ -224,12 +234,12 @@ deploy_failed() {
     echo 'Fix the problem shown above and rerun this script.' >&2
   elif [[ "$role" != gateway || "$old_role" == gateway ]]; then
     echo 'Restoring the previous image; persistent data has not been removed.' >&2
-    CONSOLE_IMAGE="$old_id" "${compose[@]}" up --detach --no-deps --no-build --pull never --force-recreate "${services[@]}" || true
+    CONSOLE_IMAGE="$old_id" CONSOLE_DEPLOY_IMAGE= "${compose[@]}" up --detach --no-deps --no-build --pull never --force-recreate "${services[@]}" || true
   elif ! "${as_root[@]}" test -e .data/agent/operations.db; then
     # The agent never got past enrollment, so it handled no meter reports: standalone can safely resume.
     echo 'Restoring the standalone Console; the agent never started handling reports.' >&2
     "${compose[@]}" stop agent || true; "${compose[@]}" rm --force agent || true
-    CONSOLE_IMAGE="$old_id" docker compose --project-name "$project" -f compose.yaml up --detach --no-deps --no-build --pull never --force-recreate console || true
+    CONSOLE_IMAGE="$old_id" CONSOLE_DEPLOY_IMAGE= docker compose --project-name "$project" -f compose.yaml up --detach --no-deps --no-build --pull never --force-recreate console || true
   else
     # Never run a standalone subscriber beside an agent journal: two deciders could answer one meter.
     echo 'The agent has an operations journal, so standalone was NOT restarted automatically.' >&2
@@ -240,6 +250,14 @@ deploy_failed() {
 
 # Keep the old service and image until the correct architecture is downloaded.
 "${compose[@]}" pull "${services[@]}"
+# Name the exact build being deployed, so the gateway reports it to central (which can then tell
+# whether an update is available) and the updater recognises its reconnect.
+if [[ "$CONSOLE_IMAGE" == *@sha256:* ]]; then CONSOLE_DEPLOY_IMAGE=$CONSOLE_IMAGE
+else
+  CONSOLE_DEPLOY_IMAGE=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$CONSOLE_IMAGE" 2>/dev/null \
+    | grep -m1 -E "^${CONSOLE_IMAGE%:*}@sha256:[a-f0-9]{64}$" || true)
+fi
+export CONSOLE_DEPLOY_IMAGE
 # The updater must not replace Console and agent while this script does.
 if $manage_updater; then "${compose[@]}" stop updater; fi
 # Stopping Console first also stops a standalone MQTT subscriber before the agent takes over.
@@ -268,6 +286,7 @@ if [[ -n "$old_id" && "$old_id" != "$new_id" && -z "$(docker ps -aq --filter "an
 fi
 if [[ "$role" == central && "$external_tls" == false ]]; then
   # TLS proxy (Caddy) publishes the loopback-only Console on ports 80/443.
+  CADDYFILE_REVISION=$(sha256sum deploy/Caddyfile 2>/dev/null | cut -c1-16) && export CADDYFILE_REVISION
   "${compose[@]}" up --detach tls-proxy || { echo 'Console is running, but the TLS proxy failed to start; check ports 80/443.' >&2; exit 1; }
 fi
 "${compose[@]}" ps

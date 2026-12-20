@@ -1,10 +1,10 @@
 import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
 import { meterLatestNonceContractCall } from "../../../utils/contracts";
-import { publishStream } from "./transport";
-import { managedRole, publishManaged } from '../../../central/distribution';
+import { publishRegisters, publishStreams } from "./transport";
+import { managedRole } from '../../../central/distribution';
 import { lastPublish, recordPublish } from './state';
-import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, TransactionRecord, UIStatusContext } from "../../../types";
+import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, UIStatusContext } from "../../../types";
 
 import { createLogger } from "../../../utils/logger";
 
@@ -27,7 +27,8 @@ function escapeHtml(value: string): string {
  */
 export default class implements UIHooks {
   private streamIds = streamrStreamIds();
-  private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || "0 * * * *";
+  private registers = process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone');
+  private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || (!this.registers && process.env.STREAMR_CRONSCHEDULE) || "0 * * * *";
 
   getAppIcon(): UIAppIcon {
     return {
@@ -80,6 +81,20 @@ export default class implements UIHooks {
         buttonClass: "is-warning",
         handler: async () => {
           if (process.env.CONSOLE_ROLE === 'gateway') return { message: 'Central publishes for managed gateways. Readings here are kept for reconciliation.' };
+          if (this.registers) {
+            if (!this.streamIds.length) return { message: 'No streams configured' };
+            const { unsettledRegisters } = await import('../../register-publisher');
+            const readings = await unsettledRegisters();
+            if (!readings.length) return { message: 'No pending registers to publish' };
+            try {
+              await publishRegisters(this.streamIds, readings);
+              recordPublish('success', readings.length);
+              return { message: `Published ${readings.length} register(s)`, data: { count: readings.length } };
+            } catch (error) {
+              recordPublish('error');
+              throw error;
+            }
+          }
           const { getSyncedPendingTransactions } = await import("../../sync");
           const pendingTransactions = await getSyncedPendingTransactions();
 
@@ -88,12 +103,8 @@ export default class implements UIHooks {
           }
 
           try {
-            await Promise.all(
-              this.streamIds.map(async (streamId) => {
-                logger.info(`Publishing to stream: ${streamId}`);
-                await this.publishToStreamr(streamId, pendingTransactions);
-              }),
-            );
+            logger.info(`Publishing to stream(s): ${this.streamIds.join(', ')}`);
+            await publishStreams(this.streamIds, pendingTransactions);
 
             recordPublish("success", pendingTransactions.length);
 
@@ -118,6 +129,16 @@ export default class implements UIHooks {
    * Central: optionally only one gateway's meters. A managed gateway: central publishes. */
   async status(context: UIStatusContext = {}) {
     const role = (process.env.CONSOLE_ROLE || "standalone") as "standalone" | "central" | "gateway";
+    if (this.registers) {
+      const { pendingRegisters } = await import('../../../store/sqlite');
+      const count = pendingRegisters().length;
+      return {
+        role, scope: 'Signed cumulative totals awaiting finalization at the last sync.', gateway: null,
+        recordCount: count, pendingCount: count, uncertainCount: 0, canPublish: this.streamIds.length > 0,
+        streamIds: this.streamIds, cronSchedule: this.cronSchedule,
+        lastPublishTime: lastPublish.time, lastPublishStatus: lastPublish.status,
+      };
+    }
     let records = getAllTransactionRecords();
     if (context.devEuis) {
       const tokens = new Set(context.devEuis.map((devEui) => getMeterByDevEui(devEui)?.tokenId).filter((id) => id !== undefined));
@@ -150,9 +171,5 @@ export default class implements UIHooks {
     };
   }
 
-  private async publishToStreamr(streamId: string, pendingTransactions: TransactionRecord[]) {
-    if (managedRole()) return publishManaged(`streamr:${streamId}`, pendingTransactions, records => publishStream(streamId, records));
-    return publishStream(streamId, pendingTransactions);
-  }
 
 }

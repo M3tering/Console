@@ -43,7 +43,8 @@ test('publish authenticated maxima, ignore suffixes, and prune only a finalized 
     expect(notifyHook).toHaveBeenCalledWith('onRegister',{m3ter_id:7,message:raw.toString('hex')});
     (rollup.account as jest.Mock).mockResolvedValueOnce(total-1n).mockResolvedValueOnce(total);
     await rebroadcastRegisters();
-    expect(notifyHook).toHaveBeenCalledTimes(2);
+    expect(notifyHook).toHaveBeenCalledWith('onRegisterBatch', [{m3ter_id:7,message:raw.toString('hex')}]);
+    expect(notifyHook).toHaveBeenCalledTimes(3);
     expect(rollup.account).toHaveBeenCalledWith(7,{blockTag:'finalized'});
     await rebroadcastRegisters();
     expect(pendingRegisters()).toHaveLength(0);

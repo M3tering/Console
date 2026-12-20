@@ -40,3 +40,23 @@ test('backlogs are emitted in bounded per-meter nonce order with the original St
   expect(batches[1][0].message).toBe(records[1001].raw);
   expect([...actionBatches(records,true)][1][0].message).toBe(records[1001].raw.slice(0,144));
 });
+
+test('central and standalone publish only the unbroken run after the chain nonce; readings past a gap wait', async () => {
+  jest.clearAllMocks();
+  const meters = [{ publicKey: 'a', tokenId: 1, latestNonce: 9 }, { publicKey: 'b', tokenId: 2, latestNonce: 3 }];
+  (store.getAllMeterRecords as jest.Mock).mockReturnValue(meters);
+  (store.getMeterByPublicKey as jest.Mock).mockImplementation(key => meters.find(meter => meter.publicKey === key));
+  // Meter 1: chain 4, so 5 and 6 can be proven; 8 and 9 sit past the missing 7. Meter 2: chain 1, 2 is missing.
+  (store.getAllTransactionRecords as jest.Mock).mockReturnValue([9, 5, 8, 6].map(nonce => ({ identifier: 1, nonce })).concat([{ identifier: 2, nonce: 3 }]));
+  (meterLatestNonceContractCall as jest.Mock).mockImplementation(async (id: number) => id === 1 ? 4 : 1);
+  expect(await getSyncedPendingTransactions()).toEqual([{ identifier: 1, nonce: 5 }, { identifier: 1, nonce: 6 }]);
+});
+
+test('a gateway sees only part of the history, so its rebroadcast is not cut at holes', async () => {
+  const { getPendingGatewayActions } = await import('../../src/lib/sync');
+  jest.clearAllMocks();
+  (store.getAllMeterRecords as jest.Mock).mockReturnValue([{ tokenId: 7 }]);
+  (meterLatestNonceContractCall as jest.Mock).mockResolvedValue(10);
+  (store.getAllTransactionRecords as jest.Mock).mockReturnValue([{ identifier: 7, nonce: 14 }, { identifier: 7, nonce: 15 }]);
+  expect(await getPendingGatewayActions()).toEqual([{ identifier: 7, nonce: 14 }, { identifier: 7, nonce: 15 }]);
+});

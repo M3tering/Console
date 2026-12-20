@@ -11,6 +11,8 @@ deploys.
 - [Managed gateway (connect to central)](#managed-gateway-connect-to-central)
 - [Managing gateways on central](#managing-gateways-on-central)
 - [Updating](#updating)
+  - [Updating gateways from central](#updating-gateways-from-central)
+  - [Automatic updates](#automatic-updates)
 - [Going back to standalone](#going-back-to-standalone)
 - [`.env` reference](#env-reference)
 - [Troubleshooting](#troubleshooting)
@@ -146,7 +148,7 @@ existing standalone gateway is the usual case: keep its `.env` and add three lin
    git pull
    ./auto-compose.sh
    ```
-   The token works **once** and expires after **10 minutes**. If it expires,
+   The token works **once** and expires after **30 minutes**. If it expires,
    click **New enrollment token** on the gateway's card.
 4. Within a minute the card on central turns green and shows **Online**.
 5. Delete the `AGENT_ENROLLMENT_TOKEN` line from the gateway's `.env`. The script
@@ -260,6 +262,20 @@ seconds while open. **Last publish** covers both the hourly job and **Publish No
 
 Open **Gateways** from the top bar. Each gateway is a card.
 
+Central is built for large fleets (thousands to millions of gateways), so it never
+loads them all at once:
+
+- **Gateway menu** (the switcher in the top bar): type part of a name, or the start
+  of a gateway ID, in **Find a gateway**. Press Enter to pick the first match, or use
+  the arrow keys. The menu shows 50 gateways at a time; **Show more** adds up to 200.
+  To find any others, type more of the name. **New gateway** opens the add form.
+- **Manage gateways**: search by name or ID and filter by status (**Online**,
+  **Offline**, **Waiting to connect**, **Access revoked**). Gateways are listed 25 to
+  a page; use **Previous** and **Next** to move between pages.
+
+The page polls central only for what's on screen: the selected gateway, plus the
+menu or list while it's open.
+
 | Status | Meaning |
 |---|---|
 | **Online** | The agent is connected |
@@ -284,7 +300,7 @@ The activity tiles appear once a gateway has reported in:
 | **Revoke access** | Disconnects the gateway and cancels its credential, but keeps the card |
 | **Rotate credential** | Issues a new credential to an online gateway without interrupting it |
 | **New enrollment token** / **Re-enroll** | Issues a fresh one-time token for a gateway that isn't connected |
-| **Remote updates** | Pushes a signed image to the gateway. The gateway owner enables it by adding `REMOTE_UPDATES_ENABLED=true` to `.env` and running `./auto-compose.sh`; see [advanced options](centralized/deployment.md#optional-signed-updater). |
+| **Update** / **Update selected** / **Update all** | Installs the latest published build on one gateway, the ticked ones, or every gateway that needs it. See [Updating gateways from central](#updating-gateways-from-central). |
 
 **Reconnecting a revoked or deleted gateway.** The gateway still holds its old,
 now useless credential. Remove it before using a new token:
@@ -342,6 +358,85 @@ remote updates follow the same remote.
 To switch a machine to another repository's builds, change its remote and
 update:
 `git remote set-url origin https://github.com/<owner>/Console.git && git pull && ./auto-compose.sh`.
+
+### Updating gateways from central
+
+Open **Manage gateways**. The **Updates** bar shows the latest build of
+`ghcr.io/<owner>/<repo>:main` (checked at most every 5 minutes; **Check now**
+asks again), and each gateway card says whether that gateway is **Up to date**,
+has an **Update available**, has a **Build unknown** (it was deployed before
+gateways reported their build; updating it once fixes that) or has **Updates off**.
+
+- **Update** on a card updates that gateway.
+- Tick gateways and press **Update selected**, or press **Update all**. Central
+  skips gateways that are up to date, have updates turned off or are already
+  updating, and says how many it queued and skipped.
+
+Each gateway checks that the build is signed by your repository's CI, downloads
+it, restarts its Console and agent, and goes back to its previous build by itself
+if the new one doesn't come up healthy. A gateway that is **offline** gets the
+update when it reconnects. Once a gateway has received an update, it **finishes it
+without central**: downloads are retried for about 8 minutes, an interrupted update
+starts again after a reboot, and if central is unreachable because of the network
+(no route, DNS, timeout) a healthy new build is kept and the result is reported
+when the link returns. Only a build that is unhealthy, or that central refuses, is
+rolled back.
+
+**Remote updates are on by default.** `./auto-compose.sh` starts each gateway's
+updater (the only container with Docker access), and the gateway reports which
+build it runs. A gateway deployed before this needs one last update by hand:
+`git pull && ./auto-compose.sh`.
+
+To turn remote updates off on a gateway, add this to its `.env` and run
+`./auto-compose.sh`; central can't turn them back on:
+
+```dotenv
+REMOTE_UPDATES_ENABLED=false
+```
+
+The updater only trusts images signed by the repository in the checkout's GitHub
+`origin` remote, so a checkout without one deploys with remote updates off.
+
+### Automatic updates
+
+To keep a machine current with no clicks at all (central itself, a standalone
+Console, or gateways you'd rather not update from central), install the update
+timer once on it, from the folder you deploy from:
+
+```sh
+sudo ./auto-update.sh --install          # checks every 15 minutes
+sudo ./auto-update.sh --install --interval 1h
+```
+
+Each check:
+
+- fast-forwards the checkout to its branch on `origin` (local commits or edits are
+  never overwritten; the check says so and skips the code update);
+- re-pulls the image tag the Console runs. When nothing changed this transfers only
+  a few KB, so it is safe on metered connections;
+- runs `./auto-compose.sh` only when there is a new image or a commit changed
+  `auto-compose.sh`, a `compose*.yaml` file or `deploy/`. Other commits reach the
+  Console through the image CI builds from them, so a push restarts it once, after
+  that image is published.
+
+`auto-compose.sh` checks readiness and restores the previous image on failure, as it
+does by hand. A version that failed is not retried until a newer build or commit
+appears. A Console pinned to a digest (`--image ...@sha256:...`, or an update from
+central) keeps that image, so on gateways updated from central the timer only
+keeps the code and Compose files current; run `./auto-compose.sh --image ghcr.io/<owner>/<repo>:main`
+to follow the tag again. Checks start at a random point in a 5-minute window, so
+gateways don't all download at once.
+
+```sh
+./auto-update.sh --status                 # next check and recent results
+journalctl -u console-auto-update -f      # follow checks as they run
+sudo ./auto-update.sh                     # check and update now
+sudo ./auto-update.sh --uninstall         # back to updating by hand
+```
+
+Anything pushed to the followed branch reaches every machine with the timer
+installed, within the interval, without review on the machine. Protect that
+branch on GitHub accordingly.
 
 ## Going back to standalone
 
@@ -440,7 +535,7 @@ Settings are needed (✓), optional (opt) or not used (–) per setup.
 | `CENTRAL_SSH_PORT` | – | opt | – | Central's own SSH port for Terminal; default `22` |
 | `CENTRAL_URL` | – | – | ✓ | `wss://` + central domain, no path |
 | `AGENT_ENROLLMENT_TOKEN` | – | – | first start | From central; remove after enrolling |
-| `REMOTE_UPDATES_ENABLED` | – | – | opt | `true` makes the script run the signed updater |
+| `REMOTE_UPDATES_ENABLED` | – | – | opt | On (`true`) unless set to `false`: the script runs the signed updater so central can update the gateway |
 
 Advanced gateway settings (SSH port, queue size, remote updates)
 are listed in [`.env.example`](../.env.example) and
@@ -492,6 +587,7 @@ The full signature and meter key are shortened in the logs; keys and tokens neve
 
 | Symptom | Cause and fix |
 |---|---|
+| Central pages load slowly or time out; log says `The Console was unresponsive for N s (event loop blocked)` | Something kept central's single Node.js thread busy. Update to the latest image first: central's per-minute catch-up of unconfirmed readings used to block it for minutes when many readings were waiting. If it persists, check the server: `free -h` (memory; swapping makes everything slow), `uptime` (load), `docker stats --no-stream` (which container uses the CPU or memory), and `docker ps -a` for leftover containers you no longer use. |
 | `Replace the placeholder values in .env: …` | Template values are still in `.env`. Fill in the named settings. |
 | `Set APPLICATION_ID … UUID` | Copy the application's ID from ChirpStack's Applications page. |
 | `Cannot reach Docker` | Run with `sudo`, or add yourself to the `docker` group and log in again. |

@@ -48,8 +48,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64]
-        variant: [console, updater]
         include:
           - platform: linux/amd64
             runner: ubuntu-latest
@@ -60,15 +58,17 @@ jobs:
 
     runs-on: ${{ matrix.runner }}
 
+    # The updater image is the Console image plus the Docker and GitHub CLIs (Dockerfile target
+    # "updater" is FROM "runtime"). Both are built in this one job, on one builder, so the updater
+    # reuses the Console's layers byte for byte and a gateway downloads them once, not twice.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Normalize image names
         run: |
-          suffix=""
-          if [[ "${{ matrix.variant }}" != console ]]; then suffix="-${{ matrix.variant }}"; fi
-          echo "CONSOLE_IMAGE_NAME=${GITHUB_REPOSITORY,,}$suffix" >> "$GITHUB_ENV"
+          echo "CONSOLE_IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "UPDATER_IMAGE_NAME=${GITHUB_REPOSITORY,,}-updater" >> "$GITHUB_ENV"
 
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
@@ -100,13 +100,45 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          target: ${{ matrix.variant }}
+          target: console
           push: ${{ github.event_name != 'pull_request' }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONSOLE_IMAGE_NAME }},push-by-digest=true
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.CONSOLE_IMAGE_NAME }}:buildcache-${{ matrix.arch }}
           cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache-{2},mode=max', env.REGISTRY, env.CONSOLE_IMAGE_NAME, matrix.arch) || '' }}
 
-      - name: Attest published platform image
+      # Same builder, same cache: every layer up to the updater's own CLI layer is the Console's.
+      - name: Build updater image (single platform, on the Console's layers)
+        id: build-updater
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          target: updater
+          push: ${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.UPDATER_IMAGE_NAME }},push-by-digest=true
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.CONSOLE_IMAGE_NAME }}:buildcache-${{ matrix.arch }}
+
+      - name: Check the updater reuses the Console layers
+        if: github.event_name != 'pull_request'
+        run: |
+          # A pushed platform image may be an index (image + provenance attestation): follow it to the image.
+          layers() {
+            local raw; raw=$(docker buildx imagetools inspect --raw "$REGISTRY/$1@$2")
+            if jq -e '.manifests' >/dev/null <<<"$raw"; then
+              local image; image=$(jq -r '[.manifests[] | select(.platform.architecture != "unknown")][0].digest' <<<"$raw")
+              raw=$(docker buildx imagetools inspect --raw "$REGISTRY/$1@$image")
+            fi
+            jq -r '.layers[].digest' <<<"$raw"
+          }
+          console=$(layers "$CONSOLE_IMAGE_NAME" "${{ steps.build-console.outputs.digest }}") &&
+            updater=$(layers "$UPDATER_IMAGE_NAME" "${{ steps.build-updater.outputs.digest }}") ||
+            { echo "::warning::Could not compare the image layers."; exit 0; }
+          shared=$(comm -12 <(sort <<<"$console") <(sort <<<"$updater") | wc -l)
+          total=$(wc -l <<<"$console")
+          echo "Updater shares $shared of the Console's $total layers."
+          [[ "$shared" -eq "$total" ]] || echo "::warning::The updater image does not reuse every Console layer; gateways will download more than needed."
+
+      - name: Attest published Console platform image
         if: github.event_name != 'pull_request'
         uses: actions/attest@v4
         with:
@@ -115,18 +147,34 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
+      - name: Attest published updater platform image
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.UPDATER_IMAGE_NAME }}
+          subject-digest: ${{ steps.build-updater.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
       - name: Save digests to files
         if: github.event_name != 'pull_request'
         run: |
-          echo ${{ steps.build-console.outputs.digest }} > digests-${{ matrix.arch }}-${{ matrix.variant }}-digest.txt
+          echo ${{ steps.build-console.outputs.digest }} > digests-${{ matrix.arch }}-console-digest.txt
+          echo ${{ steps.build-updater.outputs.digest }} > digests-${{ matrix.arch }}-updater-digest.txt
 
-      - name: Upload digests artifact
+      - name: Upload Console digest artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v6
         with:
-          name: digests-${{ matrix.arch }}-${{ matrix.variant }}
-          path: |
-            digests-${{ matrix.arch }}-${{ matrix.variant }}-digest.txt
+          name: digests-${{ matrix.arch }}-console
+          path: digests-${{ matrix.arch }}-console-digest.txt
+
+      - name: Upload updater digest artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: digests-${{ matrix.arch }}-updater
+          path: digests-${{ matrix.arch }}-updater-digest.txt
 
   create-manifests:
     strategy:

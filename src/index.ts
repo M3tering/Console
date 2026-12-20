@@ -83,6 +83,7 @@ warnRemovedManagerSettings(process.env, message => logger.warn(message));
     logger.info('Application initialization completed successfully');
 
     startServer();
+    (await import('./utils/loop-monitor')).watchEventLoop(logger);
 
     // After a reboot Docker may start this container before the host has DNS (for example slow Wi-Fi).
     // Its copy of the DNS settings then stays empty; restart so Docker provides the host's current ones.

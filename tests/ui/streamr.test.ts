@@ -1,10 +1,13 @@
 import StreamrUI from '../../src/lib/core/streamr/ui';
 import { meterLatestNonceContractCall } from '../../src/utils/contracts';
-import { getAllTransactionRecords } from '../../src/store/sqlite';
+import { publishRegisters } from '../../src/lib/core/streamr/transport';
+import { unsettledRegisters } from '../../src/lib/register-publisher';
+import { getAllTransactionRecords, pendingRegisters } from '../../src/store/sqlite';
 
 jest.mock('../../src/utils/contracts', () => ({ meterLatestNonceContractCall: jest.fn() }));
-jest.mock('@streamr/sdk', () => ({ StreamrClient: jest.fn() }));
-jest.mock('../../src/store/sqlite', () => ({ getAllTransactionRecords: jest.fn(() => []), getMeterByDevEui: jest.fn((devEui: string) => devEui === 'aaaaaaaaaaaaaaaa' ? { tokenId: 1 } : devEui === 'bbbbbbbbbbbbbbbb' ? { tokenId: 2 } : null) }));
+jest.mock('../../src/lib/core/streamr/transport', () => ({ publishRegisters: jest.fn() }));
+jest.mock('../../src/lib/register-publisher', () => ({ unsettledRegisters: jest.fn() }));
+jest.mock('../../src/store/sqlite', () => ({ pendingRegisters: jest.fn(), getAllTransactionRecords: jest.fn(() => []), getMeterByDevEui: jest.fn((devEui: string) => devEui === 'aaaaaaaaaaaaaaaa' ? { tokenId: 1 } : devEui === 'bbbbbbbbbbbbbbbb' ? { tokenId: 2 } : null) }));
 import { configurePublications } from '../../src/central/distribution';
 
 describe('Streamr desktop presentation', () => {
@@ -40,6 +43,30 @@ describe('Streamr desktop presentation', () => {
     const role = process.env.CONSOLE_ROLE;
     const records = [1, 2, 3].map(nonce => ({ identifier: 1, nonce, receivedAt: 1, raw: '' })).concat([{ identifier: 2, nonce: 1, receivedAt: 1, raw: '' }]);
     afterEach(() => { if (role === undefined) delete process.env.CONSOLE_ROLE; else process.env.CONSOLE_ROLE = role; });
+
+    it('shows and publishes only outstanding format-zero registers without a nonce lookup', async () => {
+      const format = process.env.METER_FORMAT;
+      try {
+        process.env.METER_FORMAT = '0';
+        process.env.CONSOLE_ROLE = 'standalone';
+        process.env.STREAMR_STREAM_ID = 'stream/a, stream/b';
+        const vector = require('../register.json');
+        const reading = { m3ter_id: 7, message: vector.message + vector.signature };
+        jest.mocked(pendingRegisters).mockReturnValueOnce([{ ...reading, signer: vector.key }]);
+        jest.mocked(unsettledRegisters).mockResolvedValueOnce([reading]).mockResolvedValueOnce([]);
+        const ui = new StreamrUI();
+        expect(await ui.getStatusData()).toMatchObject({ pendingCount: 1, canPublish: true });
+        await ui.getActions()[0].handler();
+        expect(publishRegisters).toHaveBeenCalledWith(['stream/a', 'stream/b'], [reading]);
+        await ui.getActions()[0].handler();
+        expect(publishRegisters).toHaveBeenCalledTimes(1);
+        expect(getAllTransactionRecords).not.toHaveBeenCalled();
+        expect(meterLatestNonceContractCall).not.toHaveBeenCalled();
+      } finally {
+        if (format === undefined) delete process.env.METER_FORMAT;
+        else process.env.METER_FORMAT = format;
+      }
+    });
 
     it('central counts every reading not yet confirmed on-chain, for every gateway or one gateway\'s meters', async () => {
       process.env.CONSOLE_ROLE = 'central'; process.env.STREAMR_STREAM_ID = 'stream/a';

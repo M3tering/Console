@@ -82,7 +82,7 @@ test('an unknown role is refused before touching Docker', () => {
 });
 
 // Gateway role: Console + agent, owner-only secrets, safe fallback. Fake docker/sudo only.
-function runGateway(environment:string,options:{credential?:boolean;journal?:boolean;agentState?:string;enrollOnUp?:boolean;remote?:string;oldFiles?:string;oldHasAgent?:boolean;busyPort?:string}={}) {
+function runGateway(environment:string,options:{existingUpdater?:boolean;credential?:boolean;journal?:boolean;agentState?:string;enrollOnUp?:boolean;remote?:string;oldFiles?:string;oldHasAgent?:boolean;busyPort?:string}={}) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'console-gateway-'));
   try {
     for(const file of ['auto-compose.sh','compose.yaml','compose.gateway.yaml','compose.updater.yaml'])fs.copyFileSync(file,path.join(dir,file));
@@ -99,8 +99,9 @@ function runGateway(environment:string,options:{credential?:boolean;journal?:boo
 if [[ -n "$SS_BUSY" && "$*" == *"sport = :$SS_BUSY"* ]]; then echo 'LISTEN 0 4096 0.0.0.0:'"$SS_BUSY"' 0.0.0.0:* users:(("docker-proxy",pid=1600,fd=4))'; fi
 `,{mode:0o755});
     fs.writeFileSync(path.join(dir,'docker'),`#!/bin/bash
-printf '%s|%s|%s|%s|%s\\n' "$*" "$CONSOLE_IMAGE" "$UPDATER_IMAGE_REPOSITORY" "$UPDATER_SOURCE_REPOSITORY" "$UPDATER_IMAGE" >> "$DEPLOY_LOG"
+printf '%s|%s|%s|%s|%s|remote=%s\\n' "$*" "$CONSOLE_IMAGE" "$UPDATER_IMAGE_REPOSITORY" "$UPDATER_SOURCE_REPOSITORY" "$UPDATER_IMAGE" "$REMOTE_UPDATES_ENABLED" >> "$DEPLOY_LOG"
 case "$*" in
+  *'service=updater') if [[ "$EXISTING_UPDATER" == true ]]; then echo updater-container; fi ;;
   *'ps -aq console'*) echo old-container ;;
   *'ps -q agent'*) echo agent-container ;;
   *'ps -q console'*) echo new-container ;;
@@ -117,7 +118,7 @@ esac
     const run=spawnSync('bash',['auto-compose.sh','--project-name','site'],{cwd:dir,encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,DEPLOY_LOG:log,
       AGENT_SECRET_UID:String(process.getuid!()),AGENT_READY_INTERVAL:'0',AGENT_STABLE_CHECKS:'2',AGENT_READY_CHECKS:'4',
       AGENT_STATE:options.agentState||'running 0',ENROLL_ON_UP:String(!!options.enrollOnUp),
-      OLD_FILES:options.oldFiles||'/site/compose.yaml',OLD_HAS_AGENT:String(options.oldHasAgent!==false),SS_BUSY:options.busyPort||''}});
+      OLD_FILES:options.oldFiles||'/site/compose.yaml',OLD_HAS_AGENT:String(options.oldHasAgent!==false),SS_BUSY:options.busyPort||'',EXISTING_UPDATER:String(!!options.existingUpdater),REMOTE_UPDATES_ENABLED:''}});
     const stat=(name:string)=>{try{return fs.statSync(path.join(dir,'.data','agent',name)).mode&0o777;}catch{return null;}};
     return {run,calls:fs.readFileSync(log,'utf8'),env:fs.readFileSync(path.join(dir,'.env'),'utf8'),
       fallback:fs.readFileSync(path.join(dir,'.data','agent','fallback-secret'),'utf8'),modes:{fallback:stat('fallback-secret'),updater:stat('updater-secret'),agentDir:fs.statSync(path.join(dir,'.data','agent')).mode&0o777}};
@@ -230,6 +231,27 @@ test('remote updates: the updater runs with trust taken from the checkout reposi
   expect(calls.indexOf('stop updater')).toBeGreaterThan(-1);
   expect(calls.indexOf('stop updater')).toBeLessThan(calls.indexOf('stop console agent'));
   expect(calls).toContain('up --detach --no-deps --force-recreate updater|ghcr.io/fluxion9/console:main|ghcr.io/fluxion9/console|Fluxion9/Console|ghcr.io/fluxion9/console-updater:main');
+});
+test('remote updates are on by default, so central can update the gateway',()=>{
+  const {run,calls}=runGateway(gatewayEnv,{credential:true,remote:'git@github.com:fluxion9/Console.git'});
+  expect(run.stderr).toBe('');expect(run.status).toBe(0);
+  expect(calls).toMatch(/compose\.updater\.yaml up --detach --no-deps --force-recreate updater\|.*\|remote=true/);
+});
+test('REMOTE_UPDATES_ENABLED=false keeps the updater off, and tells a running one to stop accepting updates',()=>{
+  const off=runGateway(gatewayEnv+'REMOTE_UPDATES_ENABLED=false\n',{credential:true,remote:'git@github.com:fluxion9/Console.git'});
+  expect(off.run.status).toBe(0);expect(off.calls).not.toContain('compose.updater.yaml');
+  const running=runGateway(gatewayEnv+'REMOTE_UPDATES_ENABLED=false\n',{credential:true,remote:'git@github.com:fluxion9/Console.git',existingUpdater:true});
+  expect(running.run.status).toBe(0);
+  expect(running.calls).toMatch(/compose\.updater\.yaml up --detach --no-deps --force-recreate updater\|.*\|remote=false/);
+});
+test('by default a checkout without a GitHub remote still deploys, with remote updates off',()=>{
+  const {run,calls}=runGateway(gatewayEnv,{credential:true});
+  expect(run.status).toBe(0);expect(run.stdout).toContain('remote updates are off because this checkout has no GitHub origin remote');
+  expect(calls).not.toContain('compose.updater.yaml');
+});
+test('an invalid REMOTE_UPDATES_ENABLED stops before anything changes',()=>{
+  const {run,calls}=runGateway(gatewayEnv+'REMOTE_UPDATES_ENABLED=yes\n',{credential:true,remote:'git@github.com:fluxion9/Console.git'});
+  expect(run.status).toBe(2);expect(run.stderr).toContain('must be true or false');expect(calls).not.toContain('pull');
 });
 test('remote updates are refused without a GitHub origin remote to trust',()=>{
   const {run,calls}=runGateway(gatewayEnv+'REMOTE_UPDATES_ENABLED=true\n',{credential:true});
