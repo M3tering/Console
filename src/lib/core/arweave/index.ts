@@ -8,6 +8,24 @@ import { getTransactionByNonce } from '../../../store/sqlite';
 
 const logger = createLogger("[arweave]");
 
+const arweave = Arweave.init({ host: "arweave.net", protocol: "https", port: 443 });
+
+// Uploads are small enough for Turbo's free tier, so any wallet may sign them. Generating a 4096-bit
+// RSA wallet takes seconds of CPU; it used to happen for every reading. Make one per process.
+let uploader: Promise<{ turbo: ReturnType<typeof TurboFactory.authenticated>; address: string }> | undefined;
+function getUploader() {
+  if (!uploader) {
+    const created = (async () => {
+      const key = await arweave.wallets.generate();
+      return { turbo: TurboFactory.authenticated({ signer: new ArweaveSigner(key) }), address: await arweave.wallets.jwkToAddress(key) };
+    })();
+    // A failed generation is not cached; the next upload tries again.
+    created.catch(() => { if (uploader === created) uploader = undefined; });
+    uploader = created;
+  }
+  return uploader;
+}
+
 export default class implements Hooks {
   async onTransactionDistribution(m3terId: number, decoded: DecodedPayload) {
     if (managedRole()) {
@@ -23,15 +41,7 @@ export default class implements Hooks {
     // format: nonce | energy | signature | voltage | device_id | longitude | latitude
     const transactionHex = decoded.buf;
 
-    const arweave = Arweave.init({
-      host: "arweave.net",
-      protocol: "https",
-      port: 443,
-    });
-
-    const key = await arweave.wallets.generate();
-    const signer = new ArweaveSigner(key);
-    const turbo = TurboFactory.authenticated({ signer });
+    const { turbo, address } = await getUploader();
 
     const contractLabel = process.env.CONTRACT_LABEL || "M3ters";
 
@@ -41,7 +51,7 @@ export default class implements Hooks {
       fileStreamFactory: () => Readable.from(transactionHex.toString("hex"), { encoding: "utf8" }),
       fileSizeFactory: () => byteLength,
       dataItemOpts: {
-        paidBy: await arweave.wallets.jwkToAddress(key),
+        paidBy: address,
         tags: [
           { name: "Contract-Label", value: contractLabel },
           { name: "Contract-Use", value: "M3tering Protocol Test" },
