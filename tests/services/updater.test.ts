@@ -59,8 +59,19 @@ test('interrupted replacement is durably rolled back after updater restart',asyn
   finally{updater.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
 test('real CLI adapter constrains provenance identity and only recreates the managed pair',async()=>{
-  const run=jest.fn(async()=> '');const driver=new DockerDriver(policy,'/fixture/reconnected.json',run);
-  await driver.verify(image);expect(run).toHaveBeenCalledWith('gh',expect.arrayContaining(['--repo','fluxion9/Console','--source-ref','refs/heads/main','--signer-workflow','fluxion9/Console/.github/workflows/ci.yml','--deny-self-hosted-runners']));
+  let bundleFile='';
+  const run=jest.fn(async(program:string,args:string[])=>{if(program==='gh')bundleFile=args[args.indexOf('--bundle')+1];return '';});
+  const bundles=jest.fn(async()=>[{mediaType:'application/vnd.dev.sigstore.bundle.v0.3+json'}]);
+  const driver=new DockerDriver(policy,'/fixture/reconnected.json',run,async()=>{},bundles);
+  await driver.verify(image);
+  // Bundles come from the trusted repository for this exact digest; gh checks them from a file, so it needs no login.
+  expect(bundles).toHaveBeenCalledWith('fluxion9/Console',image.split('@')[1]);
+  expect(run).toHaveBeenCalledWith('gh',expect.arrayContaining(['--bundle','--repo','fluxion9/Console','--source-ref','refs/heads/main','--signer-workflow','fluxion9/Console/.github/workflows/ci.yml','--deny-self-hosted-runners']),
+    expect.objectContaining({XDG_CACHE_HOME:expect.stringContaining('updater-gh-cache')}));
+  expect(fs.existsSync(bundleFile)).toBe(false);
+  // No attestation means no update, and gh is not even asked.
+  run.mockClear();bundles.mockResolvedValue([]);
+  await expect(driver.verify(image)).rejects.toThrow('provenance is missing');expect(run).not.toHaveBeenCalled();
   await driver.replace(image);const call=run.mock.calls.at(-1)!;
   expect(call[0]).toBe('docker');expect(call[1].slice(-2)).toEqual(['console','agent']);expect(call[1]).not.toContain('--volumes');expect(call[1]).not.toContain('down');
   expect(call[2]).toMatchObject({CONSOLE_IMAGE:image,CONSOLE_DEPLOY_IMAGE:image});
