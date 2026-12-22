@@ -6,7 +6,9 @@ import { eventIdentity, eventFingerprint } from './operations';
 
 /** Older gateways list readings they already sent to a prover at handover; accepted and ignored. */
 export interface PublishedRecord { destination: string; tokenId: number; nonce: number; state: 'submitted' | 'uncertain' }
-export interface BillingSnapshot { meter: MeterRecord | null; transactions: TransactionRecord[]; published?: PublishedRecord[] }
+/** `resume`: where the sender says the meter continues (after its unbroken run from the chain nonce).
+ * Central sends it so a gateway, which holds only part of the history, steers meters the same way. */
+export interface BillingSnapshot { meter: MeterRecord | null; transactions: TransactionRecord[]; published?: PublishedRecord[]; resume?: number }
 export interface Outcome {
   id: string; state: 'offered' | 'processing' | 'decided' | 'uncertain' | 'rejected';
   active: boolean; decision: StateDownlink | null; snapshot: BillingSnapshot | null;

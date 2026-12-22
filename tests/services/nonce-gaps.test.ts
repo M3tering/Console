@@ -8,7 +8,7 @@ import { meterLatestNonceContractCall } from '../../src/utils/contracts';
 
 jest.mock('mqtt', () => ({ connect: jest.fn() }));
 jest.mock('../../src/services/grpc', () => ({ enqueue: jest.fn() }));
-jest.mock('../../src/store/sqlite', () => ({ getAllTransactionRecords: jest.fn(), getMeterByDevEui: jest.fn(), getMeterByPublicKey: jest.fn(), getTransactionByNonce: jest.fn(), getReplyTransaction: jest.fn(), recordMeterTransaction: jest.fn(), recordMeterReading: jest.fn(), getMeterNoncesAfter: jest.fn(), saveMeter: jest.fn(), updateMeterDevEui: jest.fn(), updateMeterNonce: jest.fn() }));
+jest.mock('../../src/store/sqlite', () => ({ getAllTransactionRecords: jest.fn(), getMeterByDevEui: jest.fn(), getMeterByPublicKey: jest.fn(), getTransactionByNonce: jest.fn(), getReplyTransaction: jest.fn(), recordMeterTransaction: jest.fn(), recordMeterReading: jest.fn(), getMeterNoncesAfter: jest.fn(), getResumeHint: jest.fn(), saveMeter: jest.fn(), updateMeterDevEui: jest.fn(), updateMeterNonce: jest.fn() }));
 jest.mock('../../src/lib/sync', () => ({ getLatestTransactionNonce: jest.fn() }));
 jest.mock('../../src/utils/contracts', () => ({ meterIdFromPublicKeyContractCall: jest.fn(), meterLatestNonceContractCall: jest.fn() }));
 jest.mock('../../src/lib/utils', () => ({ runHook: jest.fn(), notifyHook: jest.fn(), verifyPayloadSignature: jest.fn() }));
@@ -108,11 +108,37 @@ describe('meter reports with nonce gaps (central and standalone)', () => {
     expect(replied()).toBeUndefined();
   });
 
-  test('a gateway keeps continuing after its highest stored nonce: a hole in its view is normal', async () => {
+  test('a gateway that holds the whole history (no word from central) detects the gap like central', async () => {
     process.env.CONSOLE_ROLE = 'gateway';
+    (store.getResumeHint as jest.Mock).mockReturnValue(null);
+    await handleMessage(uplink(17));
+    expect(enqueue).not.toHaveBeenCalled();
+    await handleMessage(uplink(0));
+    expect(replied()).toBe(10);
+    await handleMessage(uplink(11));
+    expect(stored()).toEqual([11, 15, 16]);
+  });
+
+  test('a gateway follows where central said the meter continues, not holes in its partial view', async () => {
+    process.env.CONSOLE_ROLE = 'gateway';
+    // Central said: continue after 12 (13 and 14 are missing). The gateway holds only 15 and 16.
+    (store.getResumeHint as jest.Mock).mockReturnValue(12);
+    await handleMessage(uplink(0));
+    expect(replied()).toBe(12);
+    await handleMessage(uplink(13));
+    await handleMessage(uplink(14));
+    expect(stored()).toEqual([13, 14, 15, 16]);
+    (enqueue as jest.Mock).mockClear();
+    await handleMessage(uplink(0)); // gap closed: past the readings already held
+    expect(replied()).toBe(16);
+  });
+
+  test('a gateway told by central there is no gap continues after the highest nonce', async () => {
+    process.env.CONSOLE_ROLE = 'gateway';
+    (store.getResumeHint as jest.Mock).mockReturnValue(16);
     await handleMessage(uplink(17));
     expect(stored()).toEqual([15, 16, 17]);
-    expect(meterLatestNonceContractCall).not.toHaveBeenCalled();
+    expect(store.recordMeterTransaction).toHaveBeenCalledTimes(1);
   });
 
   test('when the chain cannot be read, nothing changes from before', async () => {

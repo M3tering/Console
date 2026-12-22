@@ -21,3 +21,23 @@ export function resumePoint(chain: number, latestNonce: number, stored: number[]
   const gap = highest > resume || latestNonce > resume;
   return { resume: gap ? resume : Math.max(resume, latestNonce), gap };
 }
+
+/** The last on-chain nonce read for each meter, so a billing snapshot (written synchronously right
+ * after a decision) can say where the meter continues without another chain call. */
+const chainNonces = new Map<number, number>();
+export function rememberChainNonce(tokenId: number, nonce: number): void {
+  chainNonces.set(tokenId, nonce);
+  if (chainNonces.size > 10000) chainNonces.delete(chainNonces.keys().next().value!);
+}
+export function knownChainNonce(tokenId: number): number | undefined { return chainNonces.get(tokenId); }
+
+/**
+ * Where a gateway counts the meter's unbroken run from. A gateway holds only part of a meter's
+ * history (central decides most reports), so a hole in its own readings may simply be readings
+ * central holds. Central says where the meter continues (`hint`); the gateway starts there and walks
+ * its own readings, which include every reading central decided since. Without a hint the gateway
+ * holds the whole history (it registered the meter itself), so it starts from the chain like central.
+ */
+export function gapBase(chain: number, hint: number | null): number {
+  return hint === null ? chain : Math.max(chain, hint);
+}

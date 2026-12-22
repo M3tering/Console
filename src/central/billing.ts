@@ -1,5 +1,7 @@
 import { handleMessage } from '../services/mqtt';
-import { getMeterByPublicKey, mergeBillingSnapshot, readBillingSnapshot } from '../store/sqlite';
+import { getMeterByPublicKey, getMeterNoncesAfter, mergeBillingSnapshot, readBillingSnapshot, setResumeHint } from '../store/sqlite';
+import { knownChainNonce, resumePoint } from '../lib/nonce-gaps';
+import { uplinkPayload } from '../lib/uplink-payload';
 import { DurableProcessor, BillingSnapshot } from './processor';
 import { managedBilling } from './billing-context';
 import type { UplinkEvent } from './protocol';
@@ -7,8 +9,18 @@ import { verifyPayloadSignature, distributeManaged } from '../lib/utils';
 import { meterIdFromPublicKeyContractCall, meterLatestNonceContractCall } from '../utils/contracts';
 import { createLogger } from '../utils/logger';
 
+/** The decided report's nonce, or undefined when the event carries no readable payload. */
+function decidedNonce(event:UplinkEvent):number|undefined {
+  try{return uplinkPayload(event as never).bytes.readUInt32BE(0);}catch{return undefined;}
+}
 export function billingSnapshot(event:UplinkEvent):BillingSnapshot {
-  return readBillingSnapshot(event.deviceInfo.devEui);
+  const snapshot=readBillingSnapshot(event.deviceInfo.devEui,decidedNonce(event));
+  // Central (and standalone) hold the whole history: tell the gateway where the meter continues, so it
+  // steers the meter the same way when it decides alone. A gateway's own view is partial: it says nothing.
+  const meter=snapshot.meter,chain=meter?knownChainNonce(meter.tokenId):undefined;
+  if(meter&&chain!==undefined&&process.env.CONSOLE_ROLE!=='gateway')
+    snapshot.resume=resumePoint(chain,meter.latestNonce,getMeterNoncesAfter(meter.tokenId,chain)).resume;
+  return snapshot;
 }
 export function createBillingProcessor(filename:string):DurableProcessor {
   return new DurableProcessor(filename,async(event,sink)=>{
@@ -41,11 +53,16 @@ export async function importBillingSnapshot(snapshot:BillingSnapshot, distribute
         const bytes=Buffer.from(record.raw,'hex');
         if(record.identifier!==token || record.nonce!==bytes.readUInt32BE(0) ||
           bytes.length<74 || !verifyPayloadSignature(bytes,Buffer.from(meter.publicKey.replace(/^0x/,''),'hex')))throw new Error('Invalid signed reconciliation record.');
+        // A first-contact snapshot may hold a gap-filling reading and the latest one: both signed, start each.
+        if(!known)supportedNonce=Math.max(supportedNonce,record.nonce-1);
         if(record.nonce>supportedNonce+1)throw new Error(`Reconciliation has a gap before nonce ${record.nonce} (central can confirm up to ${supportedNonce}).`);
         supportedNonce=Math.max(supportedNonce,record.nonce);
       }
       if(meter.latestNonce>supportedNonce)throw new Error(`Reconciliation nonce ${meter.latestNonce} is not supported by signed records or the chain (up to ${supportedNonce}).`);
       mergeBillingSnapshot(snapshot);
+      // A gateway follows central's view of where the meter continues. An older central sends no resume
+      // point: then the gateway continues after the highest nonce, as it always did.
+      if(process.env.CONSOLE_ROLE==='gateway')setResumeHint(token,snapshot.resume??Math.max(known?.latestNonce??-1,meter.latestNonce));
       // Only central publishes what another decider handed over. (Older gateways may list readings they
       // already sent to the prover; that is ignored: the prover is resent until the chain confirms.)
       if(process.env.CONSOLE_ROLE!=='central'||!distribute)return;

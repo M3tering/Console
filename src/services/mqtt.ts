@@ -6,7 +6,7 @@ import type { DownlinkSink } from './downlink';
 import { managedBilling } from '../central/billing-context';
 import { encode } from '../lib/encode';
 import {
-  getAllTransactionRecords, getMeterByDevEui, getMeterByPublicKey,
+  getAllTransactionRecords, getMeterByDevEui, getMeterByPublicKey, getResumeHint,
   getTransactionByNonce, getReplyTransaction, recordMeterTransaction, recordMeterReading, getMeterNoncesAfter, saveMeter, updateMeterDevEui, updateMeterNonce,
 } from '../store/sqlite';
 import type { State, TransactionRecord } from '../types';
@@ -17,7 +17,7 @@ import { getLatestTransactionNonce } from '../lib/sync';
 import { createMeterLogger, createLogger } from '../utils/logger';
 import { describeReport, describeReply, errorText } from '../utils/report-log';
 import { meterIdFromPublicKeyContractCall, meterLatestNonceContractCall } from '../utils/contracts';
-import { resumePoint } from '../lib/nonce-gaps';
+import { resumePoint, gapBase, rememberChainNonce } from '../lib/nonce-gaps';
 
 const logger = createLogger('[mqtt]');
 const deviceLocks = new Set<string>();
@@ -124,16 +124,16 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     }
     const meter = getMeterByPublicKey(key);
     if (!meter) throw new Error('Meter not found');
-    // Central and standalone hold a meter's whole history, so they can tell a nonce gap (see
-    // resumePoint) and send the meter back to fill it. A gateway sees only part of the history: there
-    // a hole is normal, so it keeps continuing after the highest stored nonce.
-    let position = { resume: meter.latestNonce, gap: false }, chain = -1;
-    if (process.env.CONSOLE_ROLE !== 'gateway') {
-      try {
-        chain = await meterLatestNonceContractCall(meter.tokenId);
-        position = resumePoint(chain, meter.latestNonce, getMeterNoncesAfter(meter.tokenId, chain));
-      } catch { log.warn('Could not read the meter nonce on chain; continuing after the highest stored nonce.'); }
-    }
+    // Every role detects nonce gaps (see resumePoint) and sends the meter back to fill them. Central
+    // and standalone hold the meter's whole history and count from the chain nonce. A gateway holds
+    // only part of it, so it counts from where central last said the meter continues (see gapBase).
+    let position = { resume: meter.latestNonce, gap: false }, chain = -1, base = -1;
+    try {
+      chain = await meterLatestNonceContractCall(meter.tokenId);
+      rememberChainNonce(meter.tokenId, chain);
+      base = gapBase(chain, process.env.CONSOLE_ROLE === 'gateway' ? getResumeHint(meter.tokenId) : null);
+      position = resumePoint(base, meter.latestNonce, getMeterNoncesAfter(meter.tokenId, base));
+    } catch { log.warn('Could not read the meter nonce on chain; continuing after the highest stored nonce.'); }
     const expectedNonce = position.resume + 1;
     let newTransaction = false;
     // The meter takes a nonce only when it asks for one (nonce 0), which it does after several reports
@@ -146,7 +146,7 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
         recordMeterReading(key, record);
         // Once the gap closes the meter's next nonce is already held: that report goes unanswered
         // until the meter asks, and it is then sent past the readings already held.
-        const next = resumePoint(chain, Math.max(meter.latestNonce, decoded.nonce), getMeterNoncesAfter(meter.tokenId, chain)).resume;
+        const next = resumePoint(base, Math.max(meter.latestNonce, decoded.nonce), getMeterNoncesAfter(meter.tokenId, base)).resume;
         outcome = next !== decoded.nonce ? `; nonce gap closed, the meter continues after ${next} once it asks for its nonce`
           : `; filling a nonce gap (meter ${meter.tokenId} on chain at ${chain})`;
       } else recordMeterTransaction(key, record);
