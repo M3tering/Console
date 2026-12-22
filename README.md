@@ -2,18 +2,20 @@
 
 A modular, extensible service console for providers on the M3tering protocol. Features a hook-based architecture for backend extensibility and a UI extension system for frontend customization.
 
-## 🧮 Dénoncer register intake
+## 🧮 Dénoncer lifetime accounts
 
-The standalone MQTT collector can publish cumulative energy reports. Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
+The standalone MQTT collector publishes each meter’s signed lifetime account in milliwatt-hours (mWh). Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
 
-HTTPS and Waku send new maxima immediately. At startup and on `ACTION_REBROADCAST_CRON` (hourly by default), Console checks finalization and resends outstanding readings over every configured path. Streamr uses one short-lived client for all streams and batches up to 100 registers per message. The Streamr **Publish Now** button uses the same register queue. A higher signed total can be published even when intermediate readings are missing.
+HTTPS and Waku send new maxima immediately. At startup and on `ACTION_REBROADCAST_CRON` (hourly by default), Console checks finalization and resends outstanding readings over every configured path. Streamr uses one short-lived client for all streams and batches up to 100 accounts per message. The Streamr **Publish Now** button uses the same account queue. A higher signed total can be published even when intermediate readings are missing.
+
+Custom publishing extensions can implement `onAccount(reading)` for a single reading or `onAccountBatch(readings)` for scheduled delivery. The [account publisher](src/lib/account-publisher.ts) passes the same signed payload through both hooks. The SQLite upgrade preserves pending readings, settled recovery evidence and device mappings.
 
 ### Portable payload
 
-The [format-zero payload](src/lib/protocol/register.ts) is 73 bytes. Ed25519 signs the first nine raw bytes, including the format prefix. Append the 64-byte signature in wire order. Every relay can carry this same payload inside its own envelope. Meter IDs and extensions are routing hints outside the signature. See the [shared test vector](tests/register.json).
+The [format-zero payload](src/lib/protocol/account.ts) is 73 bytes. Ed25519 signs the first nine raw bytes, including the format prefix. Append the 64-byte signature in wire order. Every relay can carry this same payload inside its own envelope. Meter IDs and extensions are routing hints outside the signature. See the [shared test vector](tests/account.json).
 
 ```text
-message     0x00 | cumulative mWh (uint64, big-endian)       9 bytes
+message     0x00 | account in mWh (uint64, big-endian)       9 bytes
 payload     message | Ed25519 signature                     73 bytes
 first use   payload | public key (optional, 32 bytes)      105 bytes with key
 ```
@@ -24,7 +26,7 @@ The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can a
 
 For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
 
-A meter that lost its register signs a zero total and can append its key for discovery. Console never publishes a zero request. It returns the meter’s own highest signed reading for the active key, byte for byte. The Rollup account is a lower bound. If the record is missing, invalid, zero or behind the chain, or the RPC fails, Console sends no reply. A chain total alone cannot reconstruct a signature. A factory-new meter must initialize its register locally.
+A meter that lost its lifetime account signs a zero total and can append its key for discovery. Console never publishes a zero request. It returns the meter’s own highest signed reading for the active key, byte for byte. The Rollup account is a lower bound. If the record is missing, invalid, zero or behind the chain, or the RPC fails, Console sends no reply. A chain total alone cannot reconstruct a signature. A factory-new meter must initialize its lifetime account locally.
 
 ```text
 FPort 2 uplink      signed zero request [ | public key ]
@@ -32,9 +34,9 @@ FPort 4 downlink    0x00 | cumulative mWh (uint64 BE) | Ed25519 signature
                     <------------------ 73 bytes --------------------->
 ```
 
-Use a LoRaWAN data rate that can carry the full reply. Route FPort 4 directly to the [meter recovery handler](firmware/register_recovery.h). Keep it separate from FPort 2 control commands, where a leading zero can switch the isolator off. Older unsigned replies are incompatible.
+Use a LoRaWAN data rate that can carry the full reply. Route FPort 4 directly to the [meter recovery handler](firmware/account_recovery.h). Keep it separate from FPort 2 control commands, where a leading zero can switch the isolator off. Older unsigned replies are incompatible.
 
-Call `m3ter_recover` only during recovery, with the meter’s locally provisioned key, its Ed25519 verification function (1 for success), and a callback that durably stores an absolute uint64 mWh total. Initialize the state with the highest surviving local total. Serialize recovery with normal metering. The handler checks the port, length, format and signature, rejects zero and rollback, and ends recovery only after persistence succeeds. Never take a verification key from the downlink. The [host test](tests/firmware/check.sh) uses a C99 compiler, OpenSSL development headers and Node.js. Device integration and nonvolatile storage are firmware responsibilities.
+Call `m3ter_recover` only during recovery, with the meter’s locally provisioned key, its Ed25519 verification function (1 for success), and a callback that durably stores a uint64 lifetime account in mWh. Initialize the state with the highest surviving local total. Serialize recovery with normal metering. The handler checks the port, length, format and signature, rejects zero and rollback, and ends recovery only after persistence succeeds. Never take a verification key from the downlink. The [host test](tests/firmware/check.sh) uses a C99 compiler, OpenSSL development headers and Node.js. Device integration and nonvolatile storage are firmware responsibilities.
 
 A valid signature proves origin. It cannot prove freshness if all local state was lost. Keep transport replay protection enabled. A relay could still withhold the newest reading or replay an older signed total, causing undercounting. Do not treat silence as permission to reset.
 

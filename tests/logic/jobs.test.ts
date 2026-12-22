@@ -29,7 +29,7 @@ test.each(['prover', 'streamr'])('%s cron waits for a synchronized batch before 
   else expect(deliver).toHaveBeenCalledWith(records);
 });
 
-test('standalone format zero uses a single register schedule and skips per-uplink Streamr delivery', async () => {
+test('standalone format zero uses a single account schedule and skips per-uplink Streamr delivery', async () => {
   const format = process.env.METER_FORMAT;
   try {
     process.env.METER_FORMAT = '0';
@@ -39,10 +39,10 @@ test('standalone format zero uses a single register schedule and skips per-uplin
       const extension = new Module();
       await extension.onAfterInit();
       if (type === 'streamr') {
-        expect(extension.onRegister).toBeUndefined();
-        expect(typeof extension.onRegisterBatch).toBe('function');
+        expect(extension.onAccount).toBeUndefined();
+        expect(typeof extension.onAccountBatch).toBe('function');
       } else {
-        expect(typeof extension.onRegister).toBe('function');
+        expect(typeof extension.onAccount).toBe('function');
       }
     }
     expect(cron.schedule).not.toHaveBeenCalled();

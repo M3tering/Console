@@ -1,7 +1,7 @@
 import { streamrStreamIds } from '../../modules';
 import { getAllTransactionRecords, getMeterByDevEui } from "../../../store/sqlite";
 import { meterLatestNonceContractCall } from "../../../utils/contracts";
-import { publishRegisters, publishStreams } from "./transport";
+import { publishAccounts, publishStreams } from "./transport";
 import { managedRole } from '../../../central/distribution';
 import { lastPublish, recordPublish } from './state';
 import type { UIHooks, UIAppIcon, UIAppWindow, UIAction, UIStatusContext } from "../../../types";
@@ -27,8 +27,8 @@ function escapeHtml(value: string): string {
  */
 export default class implements UIHooks {
   private streamIds = streamrStreamIds();
-  private registers = process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone');
-  private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || (!this.registers && process.env.STREAMR_CRONSCHEDULE) || "0 * * * *";
+  private accountMode = process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone');
+  private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || (!this.accountMode && process.env.STREAMR_CRONSCHEDULE) || "0 * * * *";
 
   getAppIcon(): UIAppIcon {
     return {
@@ -81,15 +81,15 @@ export default class implements UIHooks {
         buttonClass: "is-warning",
         handler: async () => {
           if (process.env.CONSOLE_ROLE === 'gateway') return { message: 'Central publishes for managed gateways. Readings here are kept for reconciliation.' };
-          if (this.registers) {
+          if (this.accountMode) {
             if (!this.streamIds.length) return { message: 'No streams configured' };
-            const { unsettledRegisters } = await import('../../register-publisher');
-            const readings = await unsettledRegisters();
-            if (!readings.length) return { message: 'No pending registers to publish' };
+            const { unsettledAccounts } = await import('../../account-publisher');
+            const readings = await unsettledAccounts();
+            if (!readings.length) return { message: 'No pending accounts to publish' };
             try {
-              await publishRegisters(this.streamIds, readings);
+              await publishAccounts(this.streamIds, readings);
               recordPublish('success', readings.length);
-              return { message: `Published ${readings.length} register(s)`, data: { count: readings.length } };
+              return { message: `Published ${readings.length} account(s)`, data: { count: readings.length } };
             } catch (error) {
               recordPublish('error');
               throw error;
@@ -129,9 +129,9 @@ export default class implements UIHooks {
    * Central: optionally only one gateway's meters. A managed gateway: central publishes. */
   async status(context: UIStatusContext = {}) {
     const role = (process.env.CONSOLE_ROLE || "standalone") as "standalone" | "central" | "gateway";
-    if (this.registers) {
-      const { pendingRegisters } = await import('../../../store/sqlite');
-      const count = pendingRegisters().length;
+    if (this.accountMode) {
+      const { pendingAccounts } = await import('../../../store/sqlite');
+      const count = pendingAccounts().length;
       return {
         role, scope: 'Signed cumulative totals awaiting finalization at the last sync.', gateway: null,
         recordCount: count, pendingCount: count, uncertainCount: 0, canPublish: this.streamIds.length > 0,

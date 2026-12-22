@@ -1,5 +1,5 @@
-#ifndef M3TER_REGISTER_RECOVERY_H
-#define M3TER_REGISTER_RECOVERY_H
+#ifndef M3TER_ACCOUNT_RECOVERY_H
+#define M3TER_ACCOUNT_RECOVERY_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -7,7 +7,7 @@
 
 /* Bind verify to ed25519_verify(signature, message, length, public_key).
  * The key must come from the meter's own provisioned identity. persist must
- * durably replace the absolute register and return true only on success.
+ * durably replace the absolute account and return true only on success.
  * Run on the same serialized path as energy accounting. */
 typedef int (*m3ter_verify_fn)(const unsigned char *, const unsigned char *,
                                size_t, const unsigned char *);
@@ -16,9 +16,9 @@ typedef bool (*m3ter_persist_fn)(uint64_t total_mwh);
 typedef struct {
     uint64_t total_mwh;
     bool awaiting_recovery;
-} m3ter_register;
+} m3ter_account;
 
-static inline bool m3ter_recover(m3ter_register *state, uint8_t port,
+static inline bool m3ter_recover(m3ter_account *state, uint8_t port,
                                  const uint8_t *payload, size_t length,
                                  const uint8_t own_key[32],
                                  m3ter_verify_fn verify, m3ter_persist_fn persist)

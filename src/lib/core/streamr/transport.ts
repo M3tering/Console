@@ -33,8 +33,8 @@ export async function publishStreams(ids: string[], records: TransactionRecord[]
   if (records.length) await publishBatches(ids, () => actionBatches(records));
 }
 
-// Registers have no nonce. Keep each complete 73-byte reading and its own routing ID.
-export async function publishRegisters(ids: string[], readings: BatchTransactionPayload[]) {
+// Accounts have no nonce. Keep each complete 73-byte reading and its own routing ID.
+export async function publishAccounts(ids: string[], readings: BatchTransactionPayload[]) {
   if (!readings.length) return;
   await publishBatches(ids, function* () {
     for (let i = 0; i < readings.length; i += 100) yield readings.slice(i, i + 100);

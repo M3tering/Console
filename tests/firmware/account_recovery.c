@@ -1,4 +1,4 @@
-#include "../../firmware/register_recovery.h"
+#include "../../firmware/account_recovery.h"
 #include <assert.h>
 #include <openssl/evp.h>
 #include <stdio.h>
@@ -28,7 +28,7 @@ int main(void)
     assert(fread(requester, 1, 32, stdin) == 32);
     assert(fread(request, 1, 73, stdin) == 73);
     const uint64_t total = UINT64_C(0xfedcba9876543210);
-    m3ter_register state = {0, true};
+    m3ter_account state = {0, true};
     assert(verify(request + 9, request, 9, requester) == 1);
     assert(!m3ter_recover(&state, 4, request, 73, requester, verify, save));
     assert(!m3ter_recover(&state, 4, packet, 73, requester, verify, save));

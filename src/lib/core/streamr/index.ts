@@ -2,7 +2,7 @@ import { streamrStreamIds } from '../../modules';
 import cron from 'node-cron';
 import { getSyncedPendingTransactions } from '../../sync';
 import type { BatchTransactionPayload, Hooks, TransactionRecord } from '../../../types';
-import { publishRegisters, publishStreams } from './transport';
+import { publishAccounts, publishStreams } from './transport';
 import { recordPublish } from './state';
 
 /** Streamr receives readings only on the publication schedule (and from Publish Now), in batches,
@@ -18,9 +18,9 @@ export default class implements Hooks {
       if (pending.length) await this.publishActions(pending);
     }, { name: 'streamr-publish-pending-transactions', noOverlap: true });
   }
-  async onRegisterBatch(readings: BatchTransactionPayload[]) {
+  async onAccountBatch(readings: BatchTransactionPayload[]) {
     if (!this.streamIds.length || !readings.length) return;
-    try { await publishRegisters(this.streamIds, readings); }
+    try { await publishAccounts(this.streamIds, readings); }
     catch (error) { recordPublish('error'); throw error; }
     recordPublish('success', readings.length);
   }

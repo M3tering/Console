@@ -1,5 +1,5 @@
 import { StreamrClient } from '@streamr/sdk';
-import { publishRegisters, publishStreams, setStreamrTiming } from '../../src/lib/core/streamr/transport';
+import { publishAccounts, publishStreams, setStreamrTiming } from '../../src/lib/core/streamr/transport';
 
 jest.mock('@streamr/sdk', () => ({ StreamrClient: jest.fn() }));
 jest.mock('../../src/lib/utils', () => ({ retry: (fn: () => Promise<unknown>) => fn() }));
@@ -64,11 +64,11 @@ describe('Streamr transport: one short-lived client per scheduled run', () => {
     expect(clients[0].events).toEqual(['join stream/b#0', 'publish stream/b', 'destroy']);
   });
 
-  it('batches complete register envelopes across meters and streams without creating a client per reading', async () => {
-    const { message, signature } = require('../register.json');
+  it('batches complete account envelopes across meters and streams without creating a client per reading', async () => {
+    const { message, signature } = require('../account.json');
     const readings = Array.from({ length: 101 }, (_, m3ter_id) => ({ m3ter_id, message: message + signature }));
-    await publishRegisters(['stream/a'], []);
-    await publishRegisters(['stream/a', 'stream/b'], readings);
+    await publishAccounts(['stream/a'], []);
+    await publishAccounts(['stream/a', 'stream/b'], readings);
     expect(clients).toHaveLength(1);
     expect(clients[0].publish.mock.calls.map(([, batch]) => batch)).toEqual([
       readings.slice(0, 100), readings.slice(100), readings.slice(0, 100), readings.slice(100),

@@ -82,7 +82,7 @@ export default class implements Hooks {
     }
   }
 
-  async onRegister(reading: BatchTransactionPayload) {
+  async onAccount(reading: BatchTransactionPayload) {
     if (!PREFERRED_PROVER_NODE) return;
     const response = await this.sendTransactionsToProver(PREFERRED_PROVER_NODE, [reading]);
     await response?.body?.cancel();

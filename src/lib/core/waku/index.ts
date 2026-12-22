@@ -24,7 +24,7 @@ export default class implements Hooks {
     if (!this.url) return;
     for (const batch of actionBatches(records, true)) await this.send(batch, this.url);
   }
-  async onRegister(reading: BatchTransactionPayload) {
+  async onAccount(reading: BatchTransactionPayload) {
     if (this.url) await this.send([reading], this.url);
   }
   private async send(batch: BatchTransactionPayload[], url: string) {
