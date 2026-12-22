@@ -45,6 +45,10 @@ export default function setupDatabase(databaseName = "m3tering.db") {
   db.exec(`CREATE TABLE IF NOT EXISTS gateway_history_receipts (
     target TEXT NOT NULL, identifier INTEGER NOT NULL, nonce INTEGER NOT NULL, raw TEXT NOT NULL,
     PRIMARY KEY(target, identifier, nonce));
+    -- Where the deciding Console (central) last said a meter continues, so a gateway that holds only
+    -- part of the history steers the meter the same way when it has to decide alone (see resumePoint).
+    CREATE TABLE IF NOT EXISTS meter_resume_hints (
+    identifier INTEGER PRIMARY KEY, resume INTEGER NOT NULL, updatedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS gateway_reply_checkpoints (
     identifier INTEGER PRIMARY KEY, nonce INTEGER NOT NULL, receivedAt INTEGER NOT NULL, raw TEXT NOT NULL);
     -- Lookups by meter. Without these every per-meter prune, history read and DevEUI lookup
@@ -313,11 +317,27 @@ export function getAllTransactionRecords(): TransactionRecord[] {
 
 /** Managed reconciliation must distinguish an absent meter from a database
  * failure; unlike legacy UI lookups, errors here are deliberately propagated. */
-export function readBillingSnapshot(devEui:string):BillingSnapshot {
+export function readBillingSnapshot(devEui:string, decided?:number):BillingSnapshot {
   const meter=getMeterByDevEuiQuery.get(devEui) as MeterRecord|undefined;
   if(!meter)return {meter:null,transactions:[]};
-  const transaction=getReplyTransaction(meter.latestNonce,meter.tokenId);
-  return {meter,transactions:transaction?[transaction]:[]};
+  const transactions:TransactionRecord[]=[];
+  // The reading just decided travels too: while a nonce gap is being filled it is not the latest one,
+  // and the other decider needs it to know where the meter really is.
+  if(decided!==undefined&&decided>0&&decided!==meter.latestNonce){
+    const filled=getReplyTransaction(decided,meter.tokenId);if(filled)transactions.push(filled);
+  }
+  const transaction=getReplyTransaction(meter.latestNonce,meter.tokenId);if(transaction)transactions.push(transaction);
+  return {meter,transactions};
+}
+
+/** Where the deciding Console last said this meter continues; null when it never said. */
+export function getResumeHint(tokenId:number):number|null {
+  const row=db.prepare('SELECT resume FROM meter_resume_hints WHERE identifier=?').get(tokenId) as {resume:number}|undefined;
+  return row?row.resume:null;
+}
+export function setResumeHint(tokenId:number,resume:number):void {
+  db.prepare(`INSERT INTO meter_resume_hints(identifier,resume,updatedAt) VALUES (?,?,?)
+    ON CONFLICT(identifier) DO UPDATE SET resume=excluded.resume,updatedAt=excluded.updatedAt`).run(tokenId,resume,Date.now());
 }
 
 /** Authenticated managed-role reconciliation only. Validation of signatures and

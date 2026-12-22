@@ -10,6 +10,9 @@ import setupDatabase, {
   updateMeterDevEui,
   getAllTransactionRecords,
   pruneTransactionsBefore,
+  readBillingSnapshot,
+  getResumeHint,
+  setResumeHint,
 } from "../../src/store/sqlite";
 
 beforeEach(() => {
@@ -174,4 +177,18 @@ it('commits transaction and nonce together, rolling back when the nonce is stale
   expect(() => recordMeterTransaction('atomic-meter', { identifier: 7, nonce: 3, receivedAt: 2, raw: '03' })).toThrow();
   expect(getAllTransactionRecords().map(tx => tx.nonce)).toEqual([1]);
   expect(getMeterByPublicKey('atomic-meter')?.latestNonce).toBe(1);
+});
+
+it("a billing snapshot carries the reading just decided as well as the latest one", () => {
+  saveMeter({ publicKey: 'snap-meter', tokenId: 9, latestNonce: 20, devEui: 'aa00000000000009' } as any);
+  for (const nonce of [12, 20]) insertTransaction({ identifier: 9, nonce, receivedAt: 1, raw: `0${nonce}` } as any);
+  expect(readBillingSnapshot('aa00000000000009', 12).transactions.map(tx => tx.nonce)).toEqual([12, 20]);
+  expect(readBillingSnapshot('aa00000000000009', 20).transactions.map(tx => tx.nonce)).toEqual([20]);
+  expect(readBillingSnapshot('aa00000000000009').transactions.map(tx => tx.nonce)).toEqual([20]);
+});
+
+it("keeps one resume hint per meter", () => {
+  expect(getResumeHint(9)).toBeNull();
+  setResumeHint(9, 12); setResumeHint(9, 14);
+  expect(getResumeHint(9)).toBe(14);
 });

@@ -4,15 +4,20 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 project="${COMPOSE_PROJECT_NAME:-}"
 image="${CONSOLE_IMAGE:-}"
+reset_data=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project-name|--image)
       [[ $# -ge 2 && -n "$2" ]] || { echo "Missing value for $1" >&2; exit 2; }
       if [[ "$1" == --project-name ]]; then project="$2"; else image="$2"; fi
       shift 2 ;;
+    --reset-data) reset_data=true; shift ;;
     --help|-h)
-      echo 'Usage: ./auto-compose.sh [--project-name NAME] [--image ghcr.io/OWNER/console:TAG]'
+      echo 'Usage: ./auto-compose.sh [--project-name NAME] [--image ghcr.io/OWNER/console:TAG] [--reset-data]'
       echo 'Pulls the published image for this device, updates only Console, and preserves .env and all volumes.'
+      echo '--reset-data  start the meter data afresh: stored meters, readings, nonces and (gateway) the'
+      echo '              agent journal and fallback outcomes are moved to .data/reset-backup-<time>/, so'
+      echo '              nothing old is resent. Keys, enrollment, users and gateways are kept.'
       echo 'CONSOLE_ROLE in .env selects standalone (default), central, or gateway (Console + agent).'
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -271,6 +276,28 @@ if [[ "$role" == gateway ]] && port_busy "$fallback_port"; then
   if $manage_updater; then "${compose[@]}" start updater >/dev/null 2>&1 || true; fi
   exit 2
 fi
+# --reset-data: with everything stopped, move this machine's meter data aside (never delete it) so the
+# new Console starts with no meters, readings or nonces and resends nothing it held before.
+if $reset_data; then
+  backup=".data/reset-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+  echo "Resetting meter data; the old files go to $backup"
+  "${as_root[@]}" sh -c '
+    set -e; backup=$1; mkdir -p "$backup/agent"; chmod 700 "$backup"
+    for file in .data/m3tering.db* .data/agent/local-outcomes.db* .data/agent/operations.db*; do
+      [ -e "$file" ] || continue; mv "$file" "$backup/${file#.data/}"; echo "  moved ${file#.data/}"
+    done' sh "$backup"
+  if [[ "$role" == central ]] && "${as_root[@]}" test -s .data/central.db; then
+    # central.db also holds users and gateways, so only its billing tables are emptied (after a copy).
+    "${as_root[@]}" sh -c 'for file in .data/central.db*; do cp -p "$file" "$1/"; done' sh "$backup"
+    docker run --rm --entrypoint node -v "$PWD/.data:/opt/app/.data" "$CONSOLE_IMAGE" -e '
+      const db=new (require("better-sqlite3"))(".data/central.db");
+      for(const table of ["managed_operations","managed_publications"]){
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE type=? AND name=?").get("table",table))
+          console.log(`  emptied central.db ${table} (${db.prepare(`DELETE FROM ${table}`).run().changes} rows)`);
+      }
+      db.close();' || { echo 'Could not empty the billing tables in central.db; the old Console stays stopped. Rerun to retry.' >&2; exit 1; }
+  fi
+fi
 "${compose[@]}" rm --force "${services[@]}"
 "${compose[@]}" up --detach --no-deps --no-build --pull never --wait --wait-timeout 240 "${services[@]}" || deploy_failed
 if [[ "$role" == gateway ]]; then agent_ready || deploy_failed; fi
@@ -312,7 +339,8 @@ if set_env_value COMPOSE_FILE "$compose_file" && set_env_value COMPOSE_PROJECT_N
 else
   echo "Note: could not record the role in .env; use: docker compose -f $compose_file logs -f" >&2
 fi
-echo 'Console updated. Database, extension volumes and your .env settings were preserved.'
+if $reset_data; then echo "Console updated with fresh meter data (old data in $backup; delete it once you no longer need it). Extension volumes and .env were preserved."
+else echo 'Console updated. Database, extension volumes and your .env settings were preserved.'; fi
 if [[ "$role" == gateway ]]; then
   echo 'Gateway agent is running. Its card on central should show Online within a minute.'
   if [[ -n "$(env_value AGENT_ENROLLMENT_TOKEN)" ]]; then
