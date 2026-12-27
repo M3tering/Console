@@ -214,3 +214,15 @@ test('a finalized mWh floor retires only its own interval and preserves exact re
   expect(pendingAccounts()).toHaveLength(1);
   await expect(collectAccount(payload(0n), devEui)).rejects.toThrow('Incompatible Rollup');
 });
+
+test('the last 256 mWh interval preserves all 64 signed bits through settlement and recovery', async () => {
+  const max = (1n << 64n) - 1n;
+  await collectAccount(payload(max, true), devEui);
+  (rollup.account as jest.Mock).mockResolvedValue(max - 511n);
+  await rebroadcastAccounts();
+  expect(pendingAccounts()).toHaveLength(1);
+  (rollup.account as jest.Mock).mockResolvedValue(max - 255n);
+  await rebroadcastAccounts();
+  expect(pendingAccounts()).toHaveLength(0);
+  expect(await collectAccount(payload(0n), devEui)).toEqual(payload(max));
+});
