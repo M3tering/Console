@@ -18,6 +18,7 @@ const rollupAbi = [
   'function nonce(uint64) external view returns (uint24)',
   'function m3terId(bytes32 key) external view returns (uint64)',
   'function publicKey(uint64) view returns (bytes32)',
+  'function ACCOUNT_BITS() view returns (uint8)',
   'function FORMAT() view returns (uint8)',
   'function account(uint64) view returns (uint64)',
 ];

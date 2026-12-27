@@ -10,11 +10,17 @@ import { parseAccount, PAYLOAD_BYTES, verifyAccount } from './protocol/account';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('[accounts]');
+const MWH_PER_WH = 1000n;
+
+async function checkLayout() {
+  const [format, bits] = await Promise.all([rollup.FORMAT(), rollup.ACCOUNT_BITS()]);
+  if (format !== 0n || bits !== 56n) throw new Error('Incompatible Rollup');
+}
 
 // The Rollup supplies a lower bound, never a replacement for signed evidence.
 // Read SQLite last so reports arriving during the RPC are included.
 async function recoveryReply(id: number, key: string): Promise<Buffer | undefined> {
-  const minimum: bigint = await rollup.account(id);
+  const minimum = BigInt(await rollup.account(id)) * MWH_PER_WH;
   if (await rollup.publicKey(id) !== key) throw new Error('Meter key changed during recovery');
   const raw = latestSignedAccount(id, key);
   if (raw === undefined) {
@@ -46,7 +52,7 @@ export async function collectAccount(data: Buffer, devEui: string, suppliedId?: 
   if (id === undefined && !keyHint) throw new Error('Missing meter ID or key');
   if (keyHint) verifyAccount(message, signature, keyHint);
   await contractsReady();
-  if (await rollup.FORMAT() !== 0n) throw new Error('Incompatible Rollup');
+  await checkLayout();
   if (id === undefined) id = Number(await rollup.m3terId('0x' + keyHint!.toString('hex')));
   if (!Number.isSafeInteger(id) || id < 0 || id >= 2 ** 34) throw new Error('Invalid meter ID');
   const key: string = await rollup.publicKey(id);
@@ -64,12 +70,20 @@ export async function collectAccount(data: Buffer, devEui: string, suppliedId?: 
 export async function unsettledAccounts() {
   const readings: BatchTransactionPayload[] = [];
   await contractsReady();
-  for (const reading of pendingAccounts()) {
+  const pending = pendingAccounts();
+  if (!pending.length) return readings;
+  // Never apply Wh settlement rules to a deployment using a different layout.
+  try { await checkLayout(); }
+  catch {
+    log.warn('Deferring account pruning until the Rollup layout is verified');
+    return pending.map(({m3ter_id, message}) => ({m3ter_id, message}));
+  }
+  for (const reading of pending) {
     const id = reading.m3ter_id;
     try {
       const confirmed: bigint = await rollup.account(id, { blockTag: 'finalized' });
       const total = BigInt('0x' + reading.message.slice(2, 18));
-      if (confirmed >= total) {
+      if (confirmed >= total / MWH_PER_WH) {
         retireAccount(reading);
         continue;
       }
