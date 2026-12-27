@@ -10,17 +10,17 @@ import { parseAccount, PAYLOAD_BYTES, verifyAccount } from './protocol/account';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('[accounts]');
-const MWH_PER_WH = 1000n;
+const ACCOUNT_UNIT_MWH = 256n;
 
 async function checkLayout() {
-  const [format, bits] = await Promise.all([rollup.FORMAT(), rollup.ACCOUNT_BITS()]);
-  if (format !== 0n || bits !== 56n) throw new Error('Incompatible Rollup');
+  const [format, bits, unit] = await Promise.all([rollup.FORMAT(), rollup.ACCOUNT_BITS(), rollup.ACCOUNT_UNIT_MWH()]);
+  if (format !== 0n || bits !== 56n || unit !== ACCOUNT_UNIT_MWH) throw new Error('Incompatible Rollup');
 }
 
 // The Rollup supplies a lower bound, never a replacement for signed evidence.
 // Read SQLite last so reports arriving during the RPC are included.
 async function recoveryReply(id: number, key: string): Promise<Buffer | undefined> {
-  const minimum = BigInt(await rollup.account(id)) * MWH_PER_WH;
+  const minimum = BigInt(await rollup.account(id));
   if (await rollup.publicKey(id) !== key) throw new Error('Meter key changed during recovery');
   const raw = latestSignedAccount(id, key);
   if (raw === undefined) {
@@ -72,7 +72,7 @@ export async function unsettledAccounts() {
   await contractsReady();
   const pending = pendingAccounts();
   if (!pending.length) return readings;
-  // Never apply Wh settlement rules to a deployment using a different layout.
+  // Never apply settlement rules to a deployment using a different layout.
   try { await checkLayout(); }
   catch {
     log.warn('Deferring account pruning until the Rollup layout is verified');
@@ -83,7 +83,7 @@ export async function unsettledAccounts() {
     try {
       const confirmed: bigint = await rollup.account(id, { blockTag: 'finalized' });
       const total = BigInt('0x' + reading.message.slice(2, 18));
-      if (confirmed >= total / MWH_PER_WH) {
+      if (confirmed >= total - total % ACCOUNT_UNIT_MWH) {
         retireAccount(reading);
         continue;
       }

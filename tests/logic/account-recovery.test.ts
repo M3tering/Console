@@ -13,7 +13,7 @@ import setupDatabase, {
 
 jest.mock('../../src/services/contracts', () => ({
   contractsReady: jest.fn(), rollup: {
-    ACCOUNT_BITS: jest.fn(), FORMAT: jest.fn(), publicKey: jest.fn(), account: jest.fn(), m3terId: jest.fn(),
+    ACCOUNT_UNIT_MWH: jest.fn(), ACCOUNT_BITS: jest.fn(), FORMAT: jest.fn(), publicKey: jest.fn(), account: jest.fn(), m3terId: jest.fn(),
   },
 }));
 jest.mock('../../src/lib/utils', () => ({ notifyHook: jest.fn() }));
@@ -41,6 +41,7 @@ beforeEach(() => {
   process.env.METER_FORMAT = '0';
   jest.resetAllMocks();
   (rollup.ACCOUNT_BITS as jest.Mock).mockResolvedValue(56n);
+  (rollup.ACCOUNT_UNIT_MWH as jest.Mock).mockResolvedValue(256n);
   (rollup.FORMAT as jest.Mock).mockResolvedValue(0n);
   (rollup.publicKey as jest.Mock).mockResolvedValue(keyHex);
   (rollup.m3terId as jest.Mock).mockResolvedValue(0n);
@@ -84,7 +85,7 @@ test('settled evidence survives restart without rebroadcast and higher evidence 
   expect(parseAccount(raw).payload).toEqual(payload(23999n));
   expect(await collectAccount(raw, devEui)).toBeUndefined();
   expect(pendingAccounts()[0].message).toBe(payload(23999n).toString('hex'));
-  (rollup.account as jest.Mock).mockResolvedValue(23n);
+  (rollup.account as jest.Mock).mockResolvedValue(23808n);
   await rebroadcastAccounts();
   setupDatabase(name);
   await collectAccount(payload(22999n), devEui);
@@ -100,7 +101,7 @@ test('settled evidence survives restart without rebroadcast and higher evidence 
 
 test('a higher onchain total cannot be synthesized from a lower signed reading', async () => {
   const sink = jest.fn();
-  (rollup.account as jest.Mock).mockResolvedValue(max / 1000n);
+  (rollup.account as jest.Mock).mockResolvedValue(max & ~255n);
   await handleMessage(uplink(payload(0n, true)), sink);
   await collectAccount(payload(23999n), devEui);
   await handleMessage(uplink(payload(0n)), sink);
@@ -169,7 +170,7 @@ test('RPC failure sends no guess and a retry observes a concurrent higher readin
   expect(sink).not.toHaveBeenCalled();
   (rollup.account as jest.Mock).mockImplementationOnce(async () => {
     await collectAccount(payload(12345n), devEui);
-    return 12n;
+    return 12288n;
   });
   await handleMessage(uplink(payload(0n)), sink);
   expect(Buffer.from(sink.mock.calls[0][0].bytes)).toEqual(payload(12345n));
@@ -184,16 +185,32 @@ test('ignore another signer and reject corrupt local evidence', async () => {
   await expect(collectAccount(payload(0n), devEui)).rejects.toThrow('Invalid account signature');
 });
 
-test('sub-Wh evidence is recoverable after settlement and cannot replace a higher chain floor', async () => {
-  await collectAccount(payload(999n, true), devEui);
+test('sub-unit evidence is recoverable after settlement and cannot replace a higher chain floor', async () => {
+  await collectAccount(payload(255n, true), devEui);
   await rebroadcastAccounts();
   expect(pendingAccounts()).toHaveLength(0);
-  expect(await collectAccount(payload(0n), devEui)).toEqual(payload(999n));
-  (rollup.account as jest.Mock).mockResolvedValue(1n);
+  expect(await collectAccount(payload(0n), devEui)).toEqual(payload(255n));
+  (rollup.account as jest.Mock).mockResolvedValue(256n);
   expect(await collectAccount(payload(0n), devEui)).toBeUndefined();
   await collectAccount(payload(1999n), devEui);
   (rollup.ACCOUNT_BITS as jest.Mock).mockResolvedValue(64n);
   await rebroadcastAccounts();
   expect(pendingAccounts()).toHaveLength(1);
   await expect(collectAccount(payload(2000n), devEui)).rejects.toThrow('Incompatible Rollup');
+});
+
+test('a finalized mWh floor retires only its own interval and preserves exact recovery evidence', async () => {
+  await collectAccount(payload(511n, true), devEui);
+  (rollup.account as jest.Mock).mockResolvedValue(256n);
+  await rebroadcastAccounts();
+  expect(pendingAccounts()).toHaveLength(0);
+  expect(await collectAccount(payload(0n), devEui)).toEqual(payload(511n));
+  await collectAccount(payload(512n), devEui);
+  await rebroadcastAccounts();
+  expect(pendingAccounts()).toHaveLength(1);
+  (rollup.ACCOUNT_UNIT_MWH as jest.Mock).mockResolvedValue(1000n);
+  (rollup.account as jest.Mock).mockResolvedValue(1024n);
+  await rebroadcastAccounts();
+  expect(pendingAccounts()).toHaveLength(1);
+  await expect(collectAccount(payload(0n), devEui)).rejects.toThrow('Incompatible Rollup');
 });

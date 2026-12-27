@@ -10,7 +10,7 @@ HTTPS and Waku send new maxima immediately. At startup and on `ACTION_REBROADCAS
 
 Custom publishing extensions can implement `onAccount(reading)` for a single reading or `onAccountBatch(readings)` for scheduled delivery. The [account publisher](src/lib/account-publisher.ts) passes the same signed payload through both hooks. The SQLite upgrade preserves pending readings, settled recovery evidence and device mappings.
 
-The Rollup advertises `FORMAT() == 0` and `ACCOUNT_BITS() == 56`. Its `account(id)` getter returns whole Wh. Console compares the finalized account with `signed_mWh / 1000` using integer division. For example, 23,999 mWh settles at 23 Wh. SQLite retains all 23,999 mWh in the signed recovery payload even after rebroadcast stops. The next lifetime reading of 24,000 mWh advances the account to 24 Wh. A key rotation can defer a whole group of four meters, so only finalized account values authorize retirement.
+The Rollup advertises `FORMAT() == 0`, `ACCOUNT_BITS() == 56` and `ACCOUNT_UNIT_MWH() == 256`. Its `account(id)` getter returns settled mWh. Console stops rebroadcasting when the finalized getter reaches the signed total rounded down to the nearest 256 mWh. For example, 23,999 mWh settles at 23,808 mWh. SQLite retains the complete signed 23,999 mWh for recovery. A reading of 24,000 mWh remains in the same interval. The next increase occurs at 24,064 mWh. A key rotation can defer a whole group of four meters, so only finalized account values authorize retirement.
 
 ### Portable payload
 
@@ -28,7 +28,7 @@ The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can a
 
 For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
 
-A meter that lost its lifetime account signs a zero total and can append its key for discovery. Console never publishes a zero request. It returns the meter’s own highest signed reading for the active key, byte for byte. The Rollup account multiplied by 1,000 is a lower bound in mWh. If the record is missing, invalid, zero or behind the chain, or the RPC fails, Console sends no reply. A chain total alone cannot reconstruct a signature. A factory-new meter must initialize its lifetime account locally.
+A meter that lost its lifetime account signs a zero total and can append its key for discovery. Console never publishes a zero request. It returns the meter’s own highest signed reading for the active key, byte for byte. The account getter already supplies the lower bound in mWh. If the record is missing, invalid, zero or behind the chain, or the RPC fails, Console sends no reply. A chain total alone cannot reconstruct a signature. A factory-new meter must initialize its lifetime account locally.
 
 ```text
 FPort 2 uplink      signed zero request [ | public key ]

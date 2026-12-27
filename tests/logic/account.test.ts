@@ -6,7 +6,7 @@ import { rollup } from '../../src/services/contracts';
 import { notifyHook } from '../../src/lib/utils';
 
 jest.mock('../../src/services/contracts', () => ({
-  contractsReady: jest.fn(), rollup: {ACCOUNT_BITS: jest.fn(async () => 56n), FORMAT: jest.fn(async () => 0n), publicKey: jest.fn(), account: jest.fn()}
+  contractsReady: jest.fn(), rollup: {ACCOUNT_UNIT_MWH: jest.fn(async () => 256n), ACCOUNT_BITS: jest.fn(async () => 56n), FORMAT: jest.fn(async () => 0n), publicKey: jest.fn(), account: jest.fn()}
 }));
 jest.mock('../../src/lib/utils', () => ({ notifyHook: jest.fn() }));
 
@@ -41,7 +41,7 @@ test('publish authenticated maxima, ignore suffixes, and prune only a finalized 
     await collectAccount(Buffer.concat([small, ed25519.sign(small,Buffer.alloc(32,42))]),'device',7);
     expect(notifyHook).toHaveBeenCalledTimes(1);
     expect(notifyHook).toHaveBeenCalledWith('onAccount',{m3ter_id:7,message:raw.toString('hex')});
-    (rollup.account as jest.Mock).mockResolvedValueOnce(total/1000n-1n).mockResolvedValueOnce(total/1000n);
+    (rollup.account as jest.Mock).mockResolvedValueOnce((total & ~255n) - 256n).mockResolvedValueOnce(total & ~255n);
     await rebroadcastAccounts();
     expect(notifyHook).toHaveBeenCalledWith('onAccountBatch', [{m3ter_id:7,message:raw.toString('hex')}]);
     expect(notifyHook).toHaveBeenCalledTimes(3);
