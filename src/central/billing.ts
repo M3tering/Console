@@ -1,3 +1,4 @@
+import { accountHandler } from './accounts';
 import { handleMessage } from '../services/mqtt';
 import { getMeterByPublicKey, getMeterNoncesAfter, mergeBillingSnapshot, readBillingSnapshot, setResumeHint } from '../store/sqlite';
 import { knownChainNonce, resumePoint } from '../lib/nonce-gaps';
@@ -23,11 +24,13 @@ export function billingSnapshot(event:UplinkEvent):BillingSnapshot {
   return snapshot;
 }
 export function createBillingProcessor(filename:string):DurableProcessor {
-  return new DurableProcessor(filename,async(event,sink)=>{
+  const processor = new DurableProcessor(filename,async(event,sink)=>{
     const context={id:event.deduplicationId!,distribution:[]};
     await managedBilling.run(context,()=>handleMessage(Buffer.from(JSON.stringify(event)),sink));
     void distributeManaged(context.distribution).catch(()=>{});
   },billingSnapshot,importBillingSnapshot);
+  if (process.env.METER_FORMAT === '0') processor.accounts = accountHandler;
+  return processor;
 }
 
 const logger=createLogger('[central]');

@@ -27,7 +27,7 @@ function escapeHtml(value: string): string {
  */
 export default class implements UIHooks {
   private streamIds = streamrStreamIds();
-  private accountMode = process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone');
+  private accountMode = process.env.METER_FORMAT === '0';
   private cronSchedule: string = process.env.ACTION_REBROADCAST_CRON || (!this.accountMode && process.env.STREAMR_CRONSCHEDULE) || "0 * * * *";
 
   getAppIcon(): UIAppIcon {
@@ -134,7 +134,7 @@ export default class implements UIHooks {
       const count = pendingAccounts().length;
       return {
         role, scope: 'Signed cumulative totals awaiting finalization at the last sync.', gateway: null,
-        recordCount: count, pendingCount: count, uncertainCount: 0, canPublish: this.streamIds.length > 0,
+        recordCount: count, pendingCount: count, uncertainCount: 0, canPublish: role !== 'gateway' && this.streamIds.length > 0,
         streamIds: this.streamIds, cronSchedule: this.cronSchedule,
         lastPublishTime: lastPublish.time, lastPublishStatus: lastPublish.status,
       };

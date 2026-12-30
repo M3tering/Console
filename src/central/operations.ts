@@ -2,10 +2,12 @@ import Database from 'better-sqlite3';
 import { createHash } from 'crypto';
 import type { StateDownlink } from '../services/downlink';
 import type { Outcome } from './processor';
+import { uplinkPayload } from '../lib/uplink-payload';
+import { parseAccount } from '../lib/protocol/account';
 import { parseMessage, UplinkEvent } from './protocol';
 
 export type Owner = 'central' | 'local';
-export type OperationState = 'received' | 'owned' | 'decided' | 'enqueue-started' | 'uncertain' | 'enqueued' | 'queue-observed' | 'superseded' | 'rejected';
+export type OperationState = 'received' | 'owned' | 'decided' | 'enqueue-started' | 'uncertain' | 'enqueued' | 'queue-observed' | 'accepted' | 'superseded' | 'rejected';
 export interface Operation {
   id: string; gateway: string; devEui: string; event: UplinkEvent; owner: Owner | null;
   state: OperationState; decision: StateDownlink | null; attempted: boolean;
@@ -26,9 +28,8 @@ export function eventIdentity(event: UplinkEvent): string {
 }
 export function eventFingerprint(event: UplinkEvent): string {
   // Gateway/radio metadata can vary on redelivery; signed report identity cannot.
-  const { uplinkPayload } = require('../lib/uplink-payload') as typeof import('../lib/uplink-payload');
   return createHash('sha256').update(JSON.stringify([event.deviceInfo.applicationId.toLowerCase(), event.deviceInfo.devEui.toLowerCase(), event.fPort,
-    event.fCnt ?? null, uplinkPayload(event).hex])).digest('hex');
+    event.fCnt ?? null, uplinkPayload(event).hex, ...(process.env.METER_FORMAT === '0' ? [event.m3ter_id ?? null] : [])])).digest('hex');
 }
 
 /** Agent-side durable ownership and enqueue journal. Terminal entries are kept as
@@ -84,9 +85,15 @@ export class OperationJournal {
       this.db.prepare('INSERT OR IGNORE INTO agent_counters(gateway) VALUES (?)').run(gateway);
       const devEui = event.deviceInfo.devEui.toLowerCase();
       // The next distinct report cancels permission to send all older unsent replies.
-      const supersededIds=this.db.prepare("SELECT id FROM agent_operations WHERE gateway=? AND devEui=? AND state IN ('received','owned','decided','enqueue-started','uncertain')").all(gateway,devEui) as Array<{id:string}>;
-      const superseded = this.db.prepare(`UPDATE agent_operations SET state='superseded' WHERE gateway=? AND devEui=?
-        AND state IN ('received','owned','decided','enqueue-started','uncertain')`).run(gateway, devEui).changes;
+      // A newer event cancels unsent recovery replies, never an unprocessed maximum.
+      const pending=this.db.prepare("SELECT id,event FROM agent_operations WHERE gateway=? AND devEui=? AND state IN ('received','owned','decided','enqueue-started','uncertain')")
+        .all(gateway,devEui) as Array<{id:string;event:string}>;
+      const supersededIds = process.env.METER_FORMAT === '0'
+        ? pending.filter(row => parseAccount(uplinkPayload(JSON.parse(row.event)).bytes).total === 0n)
+        : pending;
+      const cancel = this.db.prepare("UPDATE agent_operations SET state='superseded' WHERE id=?");
+      for (const previous of supersededIds) cancel.run(previous.id);
+      const superseded = supersededIds.length;
       if (superseded) this.db.prepare('UPDATE agent_counters SET superseded=superseded+? WHERE gateway=?').run(superseded,gateway);
       this.db.prepare("INSERT INTO agent_operations(id,gateway,devEui,fingerprint,event,state,receivedAt) VALUES (?,?,?,?,?,'received',?)")
         .run(id,gateway,devEui,fingerprint,JSON.stringify(event),Date.now());
@@ -115,17 +122,17 @@ export class OperationJournal {
   uncertain(id: string): void {
     const changed=this.db.transaction(() => {
       const row = this.get(id);
-      if (!row || ['superseded','enqueued','queue-observed','rejected'].includes(row.state)) return false;
+      if (!row || ['superseded','enqueued','queue-observed','accepted','rejected'].includes(row.state)) return false;
       if (!row.uncertainCounted) this.db.prepare('UPDATE agent_counters SET uncertain=uncertain+1 WHERE gateway=?').run(row.gateway);
       this.db.prepare("UPDATE agent_operations SET state='uncertain',uncertainCounted=1 WHERE id=?").run(id);
       return row.state!=='uncertain';
     })();
     if(changed)this.emit(id);
   }
-  finish(id: string, state: 'enqueued' | 'queue-observed' | 'rejected', queueId?: string): void {
+  finish(id: string, state: 'enqueued' | 'queue-observed' | 'accepted' | 'rejected', queueId?: string): void {
     this.db.transaction(() => {
       const row = this.get(id);
-      if (!row || ['superseded','enqueued','queue-observed','rejected'].includes(row.state)) return;
+      if (!row || ['superseded','enqueued','queue-observed','accepted','rejected'].includes(row.state)) return;
       if (row.uncertainCounted && state !== 'rejected') this.db.prepare('UPDATE agent_counters SET reconciled=reconciled+1 WHERE gateway=?').run(row.gateway);
       this.db.prepare('UPDATE agent_operations SET state=?,queueId=? WHERE id=?').run(state,queueId ?? null,id);
     })(); this.emit(id);
@@ -174,7 +181,7 @@ export class OperationJournal {
     if(!Number.isFinite(retentionMs)||retentionMs<0)throw new Error('Invalid journal retention.');
     return this.db.transaction(()=>{
       const removed=this.db.prepare(`DELETE FROM agent_operations AS o
-        WHERE o.state IN ('enqueued','queue-observed','superseded','rejected') AND o.receivedAt < ?
+        WHERE o.state IN ('enqueued','queue-observed','accepted','superseded','rejected') AND o.receivedAt < ?
         AND o.sequence <> (SELECT MAX(l.sequence) FROM agent_operations l WHERE l.gateway=o.gateway AND l.devEui=o.devEui)
         AND NOT EXISTS (SELECT 1 FROM agent_replays r WHERE r.id=o.id)
         AND (? = 0 OR NOT (o.attempted=1 AND NOT EXISTS (SELECT 1 FROM agent_result_acks a WHERE a.id=o.id

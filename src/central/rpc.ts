@@ -15,6 +15,12 @@ const identifier=(value:unknown):value is string=>typeof value==='string'&&/^[\w
 const int=(v:unknown,min=0):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
 function snapshot(value:unknown):value is BillingSnapshot {
   if(!record(value)||!Array.isArray(value.transactions)||value.transactions.length>1000)return false;
+  if(process.env.METER_FORMAT==='0'){
+    const a=value.account;
+    return value.meter===null && !value.transactions.length && record(a) && int(a.id) && a.id<2**34 &&
+      typeof a.key==='string' && /^0x[0-9a-f]{64}$/.test(a.key);
+  }
+  if(value.account!==undefined)return false;
   if(value.meter===null)return value.transactions.length===0;
   const m=value.meter;
   if(!record(m)||typeof m.publicKey!=='string'||!/^0x[a-fA-F0-9]{64}$/.test(m.publicKey)||!int(m.tokenId)||!int(m.latestNonce,-1)||

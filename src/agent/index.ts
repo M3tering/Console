@@ -187,7 +187,7 @@ export async function runAgent():Promise<()=>Promise<void>> {
     sendHealth();
     // A bounded history batch runs independently of live decisions/replay. Slow
     // chain validation on central must not hold up the gateway's fallback loop.
-    if(healthy()&&historyAvailable&&!historySync){
+    if(process.env.METER_FORMAT!=='0'&&healthy()&&historyAvailable&&!historySync){
       historySync=syncGatewayHistory(gateway,local,central).then(count=>{
         if(count)logger.info(`Central accepted ${count} historical readings.`);
         historyFailed=false;

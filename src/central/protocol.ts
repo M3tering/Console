@@ -1,3 +1,6 @@
+import { PAYLOAD_BYTES, parseAccount } from '../lib/protocol/account';
+import { uplinkPayload as requirePayload } from '../lib/uplink-payload';
+
 /** Versioned, bounded vocabulary. There is deliberately no command/script RPC. */
 export const MAX_MESSAGE_BYTES = 65536;
 export const MAX_TUNNEL_CHUNK = 16384;
@@ -5,7 +8,7 @@ export type TunnelPurpose = 'ssh' | 'chirpstack';
 export type Health = { version: string; uptime: number; mqtt: 'connected' | 'disconnected' | 'connecting';
   fallback: boolean; queueDepth: number; updatesEnabled: boolean; uncertain: number; reconciled: number; superseded: number;
   lastError: 'none' | 'mqtt' | 'central' | 'local' | 'storage' | 'update' };
-export type UplinkEvent = { fPort: 2; deviceInfo: { devEui: string; applicationId: string }; data?: string; dataHex?: string; dataEncoding?: 'hex' | 'base64'; deduplicationId?: string; fCnt?: number; time?: string };
+export type UplinkEvent = { fPort: 2; m3ter_id?: number; deviceInfo: { devEui: string; applicationId: string }; data?: string; dataHex?: string; dataEncoding?: 'hex' | 'base64'; deduplicationId?: string; fCnt?: number; time?: string };
 export type AgentMessage =
   | { v: 1; type: 'health'; health: Health }
   | { v: 1; type: 'uplink'; id: string; event: UplinkEvent }
@@ -14,7 +17,7 @@ export type AgentMessage =
   | { v: 1; type: 'update-progress'; id: string; status: 'queued' | 'downloading' | 'verifying' | 'restarting' | 'succeeded' | 'failed' | 'rolled-back' | 'cancelled' }
   | TunnelMessage | PingMessage;
 export type CentralMessage =
-  | { v: 1; type: 'decision'; id: string; devEui: string; fPort: 2; confirmed: false; data: string }
+  | { v: 1; type: 'decision'; id: string; devEui: string; fPort: 2 | 4; confirmed: false; data: string }
   | { v: 1; type: 'rotate'; credential: string }
   | { v: 1; type: 'result-ack'; id:string; outcome:'enqueued'|'locally-handled'|'rejected'|'uncertain' }
   | { v: 1; type: 'update-cancel'; id:string }
@@ -39,7 +42,14 @@ function base64(value: unknown, min: number, max: number): value is string {
   const bytes = Buffer.from(value, 'base64');
   return bytes.length >= min && bytes.length <= max && bytes.toString('base64') === value;
 }
-function stateFrame(value: unknown): value is string {
+
+export function validReply(port: unknown, value: unknown): value is string {
+  if (process.env.METER_FORMAT === '0') {
+    if (port !== 4 || !base64(value, PAYLOAD_BYTES, PAYLOAD_BYTES)) return false;
+    try { return parseAccount(Buffer.from(value, 'base64')).total > 0n; }
+    catch { return false; }
+  }
+  if (port !== 2) return false;
   if (!base64(value, 9, 13)) return false;
   const bytes = Buffer.from(value, 'base64');
   if (![9, 13].includes(bytes.length) || bytes[0] > 1) return false;
@@ -59,10 +69,13 @@ function validUplink(value: unknown): value is UplinkEvent {
   // Use the original transport decoder, without alphabet heuristics or a second wire format.
   try {
     const bytes = requirePayload(value).bytes;
+    if (process.env.METER_FORMAT === '0') {
+      parseAccount(bytes); // Transport size is bounded by uplinkPayload. Extensions follow the signed bytes.
+      return value.m3ter_id === undefined || integer(value.m3ter_id, 0, 2 ** 34 - 1);
+    }
     return [74, 106, 112].includes(bytes.length);
   } catch { return false; }
 }
-import { uplinkPayload as requirePayload } from '../lib/uplink-payload';
 
 export function parseMessage(input: Buffer | string, direction: 'agent'): AgentMessage;
 export function parseMessage(input: Buffer | string, direction: 'central'): CentralMessage;
@@ -90,8 +103,8 @@ export function parseMessage(input: Buffer | string, direction: 'agent' | 'centr
       isOneOf(value.purpose, ['ssh', 'chirpstack']) && typeof value.host === 'string' &&
       value.host.length > 0 && value.host.length <= 253 && !/[\s\x00-\x1f/@?#%]/.test(value.host) && integer(value.port, 1, 65535); break;
     case 'decision': valid = direction === 'central' && keys('id', 'devEui', 'fPort', 'confirmed', 'data') && id(value.id) &&
-      typeof value.devEui === 'string' && /^[a-fA-F0-9]{16}$/.test(value.devEui) && value.fPort === 2 && value.confirmed === false &&
-      stateFrame(value.data); break;
+      typeof value.devEui === 'string' && /^[a-fA-F0-9]{16}$/.test(value.devEui) && value.confirmed === false &&
+      validReply(value.fPort, value.data); break;
     case 'rotate': valid = direction === 'central' && keys('credential') && typeof value.credential === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value.credential); break;
     case 'rotated': valid = direction === 'agent' && keys(); break;
     case 'update': valid = direction === 'central' && keys('id', 'image') && id(value.id) && validImageDigest(value.image); break;

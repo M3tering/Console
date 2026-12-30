@@ -4,7 +4,7 @@ A modular, extensible service console for providers on the M3tering protocol. Fe
 
 ## 🧮 Dénoncer lifetime accounts
 
-The standalone MQTT collector publishes each meter’s signed lifetime account in milliwatt-hours (mWh). Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
+Standalone, central and gateway Consoles support the same signed account format. Each publishes each meter’s signed lifetime account in milliwatt-hours (mWh). Set `METER_FORMAT=0`, point `ROLLUP_CONTRACT_ADDRESS` and `MAINNET_RPC` to a compatible format-zero Rollup and enable the desired modules with `BACKEND_MODULES=core/prover,core/streamr,core/waku`. Configure each destination independently with `PREFERRED_PROVER_NODE`, `STREAMR_STREAM_ID` and `WAKU_REST_URL`. Missing settings disable that destination.
 
 HTTPS and Waku send new maxima immediately. At startup and on `ACTION_REBROADCAST_CRON` (hourly by default), Console checks finalization and resends outstanding readings over every configured path. Streamr uses one short-lived client for all streams and batches up to 100 accounts per message. The Streamr **Publish Now** button uses the same account queue. A higher signed total can be published even when intermediate readings are missing.
 
@@ -24,7 +24,7 @@ first use   payload | public key (optional, 32 bytes)      105 bytes with key
 
 ### Discovery and reboot recovery
 
-The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves a candidate ID with `m3terId(key)`, checks that `publicKey(id)` still equals that nonzero key and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key. Reverse lookup on this Rollup survives rotation and revocation. An archived key can identify a meter without authorizing new readings, enrollment or recovery.
+The ChirpStack adapter receives uplinks on FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves a candidate ID with `m3terId(key)`, checks that `publicKey(id)` still equals that nonzero key and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key. Reverse lookup on this Rollup survives rotation and revocation. An archived key can identify a meter without authorizing new readings, enrollment or recovery.
 
 For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
 
@@ -44,7 +44,19 @@ A valid signature proves origin. It cannot prove freshness if all local state wa
 
 SQLite retains one highest signed payload per meter and signing key, including after finalization. Only unsettled readings are scheduled for rebroadcast. Existing pending rows migrate automatically. A previously deleted reading must be supplied again from a surviving signed copy.
 
-Use a separate standalone instance and data directory for format zero. Compose defaults to the main image. Set `CONSOLE_IMAGE` to an image built from this branch and use dedicated destinations for the format-zero prover. The nonce-based queue scripts, managed billing, power control and meter dashboard below still use the existing format. Leave `METER_FORMAT` unset for existing deployments.
+### Running format zero
+
+Use `METER_FORMAT=0` on every participating Console. For managed deployments, update the central server, gateway Console and gateway agent together. The gateway Compose file passes the setting to the agent. Use the same Rollup and matching prover destinations, and keep a separate data directory for each instance and format. The gateway needs its own RPC and publication settings to work during a central outage.
+
+| Mode | Ingestion and delivery |
+| --- | --- |
+| Standalone | Reads ChirpStack MQTT directly, checks the active key and publishes signed maxima. |
+| Central | Verifies reports forwarded by enrolled agents and publishes for all connected gateways. The agent mirrors signed evidence to its gateway for recovery. |
+| Gateway | The agent owns MQTT and the ChirpStack queue. When central is unavailable, the local Console verifies reports, publishes new maxima and rebroadcasts unsettled readings on the configured schedule. The agent replays outstanding reports to central when the link returns. |
+
+Both sides verify signatures and check the active Rollup key before storing evidence. Replaying a lower or equal total cannot increase the account. A normal report finishes without a downlink. Only a signed zero request can receive a signed FPort 4 recovery reply. The gateway agent remains the only component that can enqueue that reply in managed mode.
+
+Leave `METER_FORMAT` unset for nonce-based deployments. The nonce queue scripts, prepaid billing, power control and transaction views below apply to those deployments.
 
 ## Pre-setup
 

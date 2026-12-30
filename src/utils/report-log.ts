@@ -1,3 +1,4 @@
+import { parseAccount } from '../lib/protocol/account';
 import { uplinkPayload } from '../lib/uplink-payload';
 import { decodePayload } from '../lib/decode';
 
@@ -19,6 +20,11 @@ export function describeReport(event: Uplink): string {
     // Only fPort 2 carries signed readings; other ports use their own formats.
     if (event.fPort !== undefined && event.fPort !== 2) {
       parts.push(`data=${short(bytes.toString('hex').toUpperCase())}`, `bytes=${bytes.length}`);
+      return parts.join(' ');
+    }
+    if (process.env.METER_FORMAT === '0') {
+      const { total } = parseAccount(bytes);
+      parts.push(`account=${total}mWh`, `bytes=${bytes.length}`);
       return parts.join(' ');
     }
     try {

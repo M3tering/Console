@@ -11,7 +11,7 @@ export default class implements Hooks {
   private streamIds = streamrStreamIds();
 
   async onAfterInit() {
-    if (process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone')) return;
+    if (process.env.METER_FORMAT === '0') return;
     if (process.env.CONSOLE_ROLE === 'gateway' || !this.streamIds.length) return;
     cron.schedule(process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || '0 * * * *', async () => {
       const pending = await getSyncedPendingTransactions();

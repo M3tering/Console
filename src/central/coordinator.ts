@@ -1,3 +1,4 @@
+import { checkAccountOutcome } from './account-receipt';
 import type { StateDownlink } from '../services/downlink';
 import { OperationJournal, Owner } from './operations';
 import type { Decider, Outcome } from './processor';
@@ -21,7 +22,7 @@ function deadline<T>(promise:Promise<T>,ms:number):Promise<T> {
     promise.then(value=>{clearTimeout(timeout);resolve(value);},error=>{clearTimeout(timeout);reject(new Error(`Decider unavailable: ${error instanceof Error?error.message:String(error)}`));});
   });
 }
-const terminal = (state:string) => ['enqueued','queue-observed','superseded','rejected'].includes(state);
+const terminal = (state:string) => ['enqueued','queue-observed','accepted','superseded','rejected'].includes(state);
 /** The reply went out (or is in ChirpStack's queue) and the outcome was replayed to the other side. */
 const settled = (state:string) => state==='enqueued'||state==='queue-observed';
 
@@ -50,7 +51,7 @@ export class UplinkCoordinator {
       // If an older computation is still in flight, changing deciders could
       // commit conflicting records for one nonce. Drop its reply, but reconcile
       // its billing snapshot before handing the newer report to another side.
-      const prior=this.journal.previous(row);
+      const prior=process.env.METER_FORMAT === '0' ? null : this.journal.previous(row);
       // A finished prior report (its reply enqueued or seen in the queue) already had its outcome
       // replayed to the other decider, so there is nothing in flight to wait for. Asking its owner
       // anyway would leave every new report undecided whenever that owner (central) is unreachable.
@@ -76,6 +77,11 @@ export class UplinkCoordinator {
       try {
         const outcome=await deadline(this.decider(chosen).commit(row.gateway,id),this.options.timeoutMs);
         if(this.journal.get(id)!.state==='superseded')return;
+        if(process.env.METER_FORMAT === '0') {
+          if (outcome.decision) return await this.reconcile(id);
+          await this.acceptAccount(id,chosen,outcome);
+          return;
+        }
         if(this.options.reconcileSnapshot && !outcome.active)await this.options.reconcileSnapshot(chosen,outcome);
         if(outcome.decision)this.journal.saveDecision(id,outcome.decision);
         else {this.journal.uncertain(id);return;}
@@ -83,21 +89,35 @@ export class UplinkCoordinator {
     }
     await this.reconcile(id);
   }
+  /** Persist replication before marking a report complete, even when no radio reply is needed. */
+  private async acceptAccount(id:string, owner:Owner, outcome:Outcome):Promise<boolean> {
+    if (outcome.active || outcome.state === 'uncertain') { this.journal.uncertain(id); return true; }
+    if (outcome.state === 'rejected') { this.journal.finish(id,'rejected'); return true; }
+    checkAccountOutcome(this.journal.get(id)!.event,outcome);
+    await this.options.reconcileSnapshot?.(owner,outcome);
+    if (outcome.decision) return false;
+    this.journal.finish(id,'accepted');
+    return true;
+  }
   async reconcile(id:string):Promise<void> {
     let row=this.journal.get(id);if(!row||!row.owner||terminal(row.state))return;
     try {
-      // Always query the committed owner by the SAME deduplicationId. Never call
-      // commit again or ask the other Console to recompute an uncertain report.
-      const outcome=await deadline(this.decider(row.owner).outcome(row.gateway,id),this.options.timeoutMs);
+      // Always query the original owner. Only signed maxima can be recomputed safely.
+      const accounts = process.env.METER_FORMAT === '0';
+      const decider = this.decider(row.owner);
+      let outcome=await deadline(decider.outcome(row.gateway,id),this.options.timeoutMs);
+      if(accounts && outcome && !outcome.active && ['offered','uncertain'].includes(outcome.state))
+        outcome=await deadline(decider.commit(row.gateway,id),this.options.timeoutMs);
+      if(accounts && outcome && await this.acceptAccount(id,row.owner,outcome))return;
       if(!outcome || outcome.active || !outcome.decision){this.journal.uncertain(id);return;}
-      if(this.options.reconcileSnapshot)await this.options.reconcileSnapshot(row.owner,outcome);
+      if(!accounts && this.options.reconcileSnapshot)await this.options.reconcileSnapshot(row.owner,outcome);
       if(!row.attempted)this.journal.saveDecision(id,outcome.decision);
       row=this.journal.get(id)!;if(terminal(row.state))return;
       const pending=await this.queue.list(row.devEui);
       row=this.journal.get(id)!;if(terminal(row.state))return;
       const decision=row.decision;
       if(!decision){this.journal.uncertain(id);return;}
-      const matches=pending.filter(item=>item.devEui.toLowerCase()===row!.devEui && item.fPort===2 && !item.confirmed &&
+      const matches=pending.filter(item=>item.devEui.toLowerCase()===row!.devEui && item.fPort===decision.fPort && !item.confirmed &&
         Buffer.from(item.bytes).equals(Buffer.from(decision.bytes)));
       if(row.attempted) {
         const observed=matches.find(item=>!row!.queueBefore.includes(item.id));
