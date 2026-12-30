@@ -15,11 +15,11 @@ function client(): DeviceServiceClient {
 const metadata = new Metadata();
 metadata.set("authorization", "Bearer " + process.env.API_TOKEN);
 
-export function enqueue(devEui: string, data: number[]): Promise<void> {
+export function enqueue(devEui: string, data: number[], fPort: 2 | 4 = 2): Promise<void> {
   const item = new DeviceQueueItem();
   const enqueueReq = new EnqueueDeviceQueueItemRequest();
 
-  item.setFPort(2);
+  item.setFPort(fPort);
   item.setDevEui(devEui);
   item.setConfirmed(false);
   item.setData(new Uint8Array(data));

@@ -40,6 +40,22 @@ export default function setupDatabase(databaseName = "m3tering.db") {
     db.pragma('journal_mode = WAL');db.pragma('synchronous = FULL');db.pragma('busy_timeout = 5000');
   }
 
+  // Preserve pending and settled evidence and device routing from earlier
+  // Dénoncer databases. Rename both tables atomically before creating fresh ones.
+  db.transaction(() => {
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    if (table.get('registers')) db.exec('ALTER TABLE registers RENAME TO accounts');
+    if (table.get('register_devices')) db.exec('ALTER TABLE register_devices RENAME TO account_devices');
+    db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+      identifier INTEGER NOT NULL, signer TEXT NOT NULL, raw TEXT NOT NULL,
+      pending INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(identifier,signer));
+      CREATE TABLE IF NOT EXISTS account_devices (
+        devEui TEXT PRIMARY KEY COLLATE NOCASE, identifier INTEGER NOT NULL)`);
+    // Older format-zero databases contain only pending readings.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name='pending'").get()) {
+      db.exec('ALTER TABLE accounts ADD COLUMN pending INTEGER NOT NULL DEFAULT 1');
+    }
+  }).immediate();
   initializeTransactionsTable();
   initializeMetersTable();
   db.exec(`CREATE TABLE IF NOT EXISTS gateway_history_receipts (
@@ -443,4 +459,44 @@ export function pruneTransactionsAfter(nonce: number, meterNumber: number) {
   } catch (err: any) {
     logger.error("Failed to prune transactions:", err);
   }
+}
+
+type Reading = import('../types').BatchTransactionPayload;
+
+// Keep format-zero routing independent of the legacy nonce and billing records.
+export function accountDeviceId(devEui: string): number | undefined {
+  return db.prepare('SELECT identifier FROM account_devices WHERE devEui=?')
+    .pluck().get(devEui) as number | undefined;
+}
+
+export function rememberAccountDevice(devEui: string, id: number) {
+  // Concurrent first reports cannot silently replace an established binding.
+  const result = db.prepare('INSERT INTO account_devices VALUES (?, ?) ON CONFLICT(devEui) DO NOTHING')
+    .run(devEui, id);
+  if (!result.changes && accountDeviceId(devEui) !== id) throw new Error('Conflicting account device ID');
+}
+
+export function latestSignedAccount(id: number, signer: string): string | undefined {
+  return db.prepare('SELECT raw FROM accounts WHERE identifier=? AND signer=?')
+    .pluck().get(id, signer) as string | undefined;
+}
+
+// Fixed-width big-endian hex sorts in unsigned account order, even beyond
+// SQLite's signed 64-bit integer limit. Keep rotations independent.
+export function recordAccount(reading: Reading, signer: string): boolean {
+  return db.prepare(`INSERT INTO accounts (identifier, signer, raw) VALUES (?, ?, ?)
+    ON CONFLICT(identifier, signer) DO UPDATE SET raw=excluded.raw, pending=1
+    WHERE substr(excluded.raw,3,16) > substr(accounts.raw,3,16)`)
+    .run(reading.m3ter_id, signer, reading.message).changes === 1;
+}
+
+export function pendingAccounts() {
+  return db.prepare('SELECT identifier AS m3ter_id, raw AS message, signer FROM accounts WHERE pending=1 ORDER BY identifier')
+    .all() as (Reading & { signer: string })[];
+}
+
+export function retireAccount(reading: Reading & { signer: string }) {
+  // Retain the signed checkpoint. Only stop relaying the exact settled report.
+  db.prepare('UPDATE accounts SET pending=0 WHERE identifier=? AND signer=? AND raw=?')
+    .run(reading.m3ter_id, reading.signer, reading.message);
 }

@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Verify meter recovery against the shared Ed25519 fixture
+        run: tests/firmware/check.sh
+
       - name: Install dependencies
         run: npm ci --include=dev
 

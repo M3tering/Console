@@ -226,7 +226,11 @@ async function pendingTransactions(readOnly: boolean) {
  * repeats work the prover cannot use. Keep, per meter, the unbroken run that follows the chain. */
 export function contiguousFromChain(records: TransactionRecord[], chain: Map<number, number>): TransactionRecord[] {
   const byMeter = new Map<number, TransactionRecord[]>();
-  for (const record of records) byMeter.set(record.identifier, [...(byMeter.get(record.identifier) ?? []), record]);
+  for (const record of records) {
+    const group = byMeter.get(record.identifier);
+    if (group) group.push(record);
+    else byMeter.set(record.identifier, [record]);
+  }
   const kept: TransactionRecord[] = [];
   for (const [meter, list] of byMeter) {
     let next = chain.get(meter)! + 1;

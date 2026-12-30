@@ -71,7 +71,7 @@ export function stopUplinks(): void {
   collectorClient?.end(true); collectorClient = undefined;
 }
 
-const chirpstackSink: DownlinkSink = decision => enqueue(decision.devEui, decision.bytes);
+const chirpstackSink: DownlinkSink = decision => enqueue(decision.devEui, decision.bytes, decision.fPort);
 
 export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirpstackSink): Promise<void> {
   let devEui: string | undefined;
@@ -86,6 +86,13 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     }
     devEui = message.deviceInfo.devEui;
     log = createMeterLogger({ devEui });
+    if (process.env.METER_FORMAT === '0' && !managedBilling.getStore()) {
+      const { collectAccount } = await import('../lib/account-publisher');
+      const reply = await collectAccount(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
+      // Never send a format-zero reading to the legacy FPort 2 command handler.
+      if (reply) await downlink({ devEui: devEui!, fPort: 4, confirmed: false, bytes: Array.from(reply) });
+      return;
+    }
     log.info(`Report received: ${describeReport(message)}`);
     if (deviceLocks.has(devEui!)) {
       void notifyHook('onMessageDropped', 'locked', devEui!);
@@ -111,6 +118,7 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     if (payloadHadPublicKey) {
       const existing = getMeterByPublicKey(key);
       if (!existing) {
+        // First enrollment requires the current signer, even when the key has a historical ID.
         const tokenId = await meterIdFromPublicKeyContractCall(key);
         const latestNonce = await getLatestTransactionNonce(tokenId);
         const meter = { publicKey: key, devEui: devEui!, tokenId, latestNonce };

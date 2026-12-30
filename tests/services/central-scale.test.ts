@@ -68,12 +68,11 @@ describe('identity store with many gateways', () => {
     expect(store.gateway('missing')).toBeNull();
     expect(store.gateway('x'.repeat(65))).toBeNull();
     expect(store.countGateways()).toBe(2);
-    store.createGateway('C', 'admin');expect(store.countGateways()).toBe(3);
+    const c = store.createGateway('C', 'admin');expect(store.countGateways()).toBe(3);
     store.deleteGateway(b.id, 'admin');expect(store.countGateways()).toBe(2);expect(store.gateway(b.id)).toBeNull();
     store.observeDevice('0011223344556677', a.id);store.observeDevice('8899aabbccddeeff', a.id);
     store.assignDevice('8899aabbccddeeff', null, 'admin');
     expect(store.devicesFor(a.id).sort()).toEqual(['0011223344556677', '8899aabbccddeeff']);
-    const c = store.findGateways({ search: 'C' }).gateways[0];
     store.assignDevice('8899aabbccddeeff', c.id, 'admin');
     expect(store.devicesFor(a.id)).toEqual(['0011223344556677']);
     expect(store.devicesFor(c.id)).toEqual(['8899aabbccddeeff']);

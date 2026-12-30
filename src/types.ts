@@ -23,6 +23,8 @@ export type Hooks = {
 
   onMeterCreated?: (newMeter: MeterRecord) => void | Promise<void>;
 
+  onAccountBatch?: (readings: BatchTransactionPayload[]) => Promise<void>;
+  onAccount?: (reading: BatchTransactionPayload) => Promise<void>;
   publishActions?: (records: TransactionRecord[]) => Promise<void>;
   onTransactionDistribution?: (
     tokenId: number,

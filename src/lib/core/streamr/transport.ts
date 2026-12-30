@@ -1,6 +1,6 @@
 import { StreamrClient } from '@streamr/sdk';
 import { actionBatches } from '../../action-batches';
-import type { TransactionRecord } from '../../../types';
+import type { BatchTransactionPayload, TransactionRecord } from '../../../types';
 import { retry } from '../../utils';
 import { createLogger } from '../../../utils/logger';
 
@@ -30,7 +30,19 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Publishes the records to every stream with one client, then waits for delivery and closes it. */
 export async function publishStreams(ids: string[], records: TransactionRecord[]): Promise<void> {
-  if (!ids.length || !records.length) return;
+  if (records.length) await publishBatches(ids, () => actionBatches(records));
+}
+
+// Accounts have no nonce. Keep each complete 73-byte reading and its own routing ID.
+export async function publishAccounts(ids: string[], readings: BatchTransactionPayload[]) {
+  if (!readings.length) return;
+  await publishBatches(ids, function* () {
+    for (let i = 0; i < readings.length; i += 100) yield readings.slice(i, i + 100);
+  });
+}
+
+async function publishBatches(ids: string[], batches: () => Iterable<BatchTransactionPayload[]>) {
+  if (!ids.length) return;
   if (!process.env.ETHEREUM_PRIVATE_KEY) throw new Error('Streamr publishing requires ETHEREUM_PRIVATE_KEY');
   const client = new StreamrClient(clientConfig() as any);
   const failures: unknown[] = [];
@@ -42,8 +54,8 @@ export async function publishStreams(ids: string[], records: TransactionRecord[]
       try {
         // A message broadcast with no neighbours is lost when the client closes.
         await node.join(part as any, { minCount: 1, timeout: timing.joinTimeoutMs });
-        for (const batch of actionBatches(records)) await retry(() => client.publish({ id, partition: PARTITION }, batch), 3, 2000);
         parts.push(part);
+        for (const batch of batches()) await retry(() => client.publish({ id, partition: PARTITION }, batch), 3, 2000);
       } catch (error) {
         failures.push(error);
         logger.error(`Streamr publication to ${id} failed: ${error instanceof Error ? error.message : String(error)}`);

@@ -63,6 +63,9 @@ warnRemovedManagerSettings(process.env, message => logger.warn(message));
 
     await runHook('onDatabaseSetup');
 
+    if (process.env.METER_FORMAT === '0' && config.role === 'standalone') {
+      (await import('./lib/account-publisher')).startAccountPublisher();
+    }
     await initializeManagedRole();
 
     try {

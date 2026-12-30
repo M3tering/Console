@@ -28,3 +28,26 @@ test.each(['prover', 'streamr'])('%s cron waits for a synchronized batch before 
   if (type === 'prover') expect(deliver).toHaveBeenCalledWith('https://prover.example', records);
   else expect(deliver).toHaveBeenCalledWith(records);
 });
+
+test('standalone format zero uses a single account schedule and skips per-uplink Streamr delivery', async () => {
+  const format = process.env.METER_FORMAT;
+  try {
+    process.env.METER_FORMAT = '0';
+    jest.clearAllMocks();
+    for (const type of ['prover', 'waku', 'streamr']) {
+      const Module = require(`../../src/lib/core/${type}`).default;
+      const extension = new Module();
+      await extension.onAfterInit();
+      if (type === 'streamr') {
+        expect(extension.onAccount).toBeUndefined();
+        expect(typeof extension.onAccountBatch).toBe('function');
+      } else {
+        expect(typeof extension.onAccount).toBe('function');
+      }
+    }
+    expect(cron.schedule).not.toHaveBeenCalled();
+  } finally {
+    if (format === undefined) delete process.env.METER_FORMAT;
+    else process.env.METER_FORMAT = format;
+  }
+});

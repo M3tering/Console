@@ -1,8 +1,8 @@
 import { streamrStreamIds } from '../../modules';
 import cron from 'node-cron';
 import { getSyncedPendingTransactions } from '../../sync';
-import type { Hooks, TransactionRecord } from '../../../types';
-import { publishStreams } from './transport';
+import type { BatchTransactionPayload, Hooks, TransactionRecord } from '../../../types';
+import { publishAccounts, publishStreams } from './transport';
 import { recordPublish } from './state';
 
 /** Streamr receives readings only on the publication schedule (and from Publish Now), in batches,
@@ -11,11 +11,18 @@ export default class implements Hooks {
   private streamIds = streamrStreamIds();
 
   async onAfterInit() {
+    if (process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone')) return;
     if (process.env.CONSOLE_ROLE === 'gateway' || !this.streamIds.length) return;
     cron.schedule(process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || '0 * * * *', async () => {
       const pending = await getSyncedPendingTransactions();
       if (pending.length) await this.publishActions(pending);
     }, { name: 'streamr-publish-pending-transactions', noOverlap: true });
+  }
+  async onAccountBatch(readings: BatchTransactionPayload[]) {
+    if (!this.streamIds.length || !readings.length) return;
+    try { await publishAccounts(this.streamIds, readings); }
+    catch (error) { recordPublish('error'); throw error; }
+    recordPublish('success', readings.length);
   }
   async publishActions(records: TransactionRecord[]) {
     if (!this.streamIds.length) return;
