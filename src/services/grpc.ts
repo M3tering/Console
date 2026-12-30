@@ -1,6 +1,7 @@
 import { credentials, Metadata } from "@grpc/grpc-js";
 import { DeviceServiceClient } from "@chirpstack/chirpstack-api/api/device_grpc_pb";
 import { DeviceQueueItem, EnqueueDeviceQueueItemRequest, GetDeviceQueueItemsRequest } from "@chirpstack/chirpstack-api/api/device_pb";
+import { validReply } from '../central/protocol';
 import type { ChirpstackQueue } from '../central/coordinator';
 import { createLogger } from "../utils/logger";
 import { describeReply } from "../utils/report-log";
@@ -34,7 +35,7 @@ export function enqueue(devEui: string, data: number[], fPort: 2 | 4 = 2): Promi
   });
 }
 
-/** Agent-only adapter: fixed FPort 2 replies, queue inspection and a bounded RPC
+/** Agent-only adapter: format-specific replies, queue inspection and a bounded RPC
  * deadline. A deadline error is ambiguous; the coordinator never retries it. */
 export const managedQueue: ChirpstackQueue = {
   list: devEui => new Promise((resolve,reject) => {
@@ -45,8 +46,8 @@ export const managedQueue: ChirpstackQueue = {
     });
   }),
   enqueue: decision => new Promise((resolve,reject)=>{
-    if(decision.fPort!==2||decision.confirmed||![9,13].includes(decision.bytes.length)||![0,1].includes(decision.bytes[0])){reject(new Error('Invalid state reply.'));return;}
-    const item=new DeviceQueueItem();item.setDevEui(decision.devEui);item.setFPort(2);item.setConfirmed(false);item.setData(Uint8Array.from(decision.bytes));
+    if(decision.confirmed || !validReply(decision.fPort, Buffer.from(decision.bytes).toString('base64'))){reject(new Error('Invalid state reply.'));return;}
+    const item=new DeviceQueueItem();item.setDevEui(decision.devEui);item.setFPort(decision.fPort);item.setConfirmed(false);item.setData(Uint8Array.from(decision.bytes));
     const request=new EnqueueDeviceQueueItemRequest();request.setQueueItem(item);
     client().enqueue(request,metadata,{deadline:Date.now()+8000},(error,response)=>{
       if(error||!response){reject(new Error('ChirpStack enqueue outcome is uncertain.'));return;}

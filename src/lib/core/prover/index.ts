@@ -14,7 +14,7 @@ export default class implements Hooks {
   private proverSchedule: string = process.env.ACTION_REBROADCAST_CRON || process.env.PROVER_CRONSCHEDULE || '0 0 * * *'; // default to every 24 hours
 
   async onAfterInit() {
-    if (process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone')) return;
+    if (process.env.METER_FORMAT === '0') return;
     if (process.env.CONSOLE_ROLE === 'gateway') return;
     if (!PREFERRED_PROVER_NODE) {
       logger.warn('No PREFERRED_PROVER_NODE configured. Prover hooks will not be registered.');

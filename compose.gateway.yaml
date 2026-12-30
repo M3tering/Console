@@ -39,6 +39,7 @@ services:
       driver: json-file
       options: { max-size: 10m, max-file: "5" }
     environment:
+      METER_FORMAT: ${METER_FORMAT:-}
       CONSOLE_DEPLOY_IMAGE: ${CONSOLE_DEPLOY_IMAGE:-}
       CONSOLE_ROLE: gateway
       CENTRAL_URL: ${CENTRAL_URL:?Set the central wss origin for this opt-in deployment}

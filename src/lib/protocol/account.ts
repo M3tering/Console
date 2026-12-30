@@ -1,5 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519';
 
+export class InvalidAccount extends Error {}
+
 // The portable payload is the signed message followed by its Ed25519 signature.
 export const ACCOUNT_FORMAT = 0;
 export const MESSAGE_BYTES = 9;
@@ -32,7 +34,7 @@ export function decodeAccount(message: Buffer): bigint {
 export function verifyAccount(message: Buffer, signature: Buffer, key: Buffer): bigint {
   const total = decodeAccount(message);
   if (key.length !== 32 || key.equals(Buffer.alloc(32)) || signature.length !== 64 || !ed25519.verify(signature, message, key, { zip215: false })) {
-    throw new Error('Invalid account signature');
+    throw new InvalidAccount('Invalid account signature');
   }
   return total;
 }

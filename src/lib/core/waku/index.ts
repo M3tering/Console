@@ -10,7 +10,7 @@ export default class implements Hooks {
   private topic = process.env.WAKU_CONTENT_TOPIC || '/m3tering/1/actions/raw';
 
   async onAfterInit() {
-    if (process.env.METER_FORMAT === '0' && (!process.env.CONSOLE_ROLE || process.env.CONSOLE_ROLE === 'standalone')) return;
+    if (process.env.METER_FORMAT === '0') return;
     if (!this.url || process.env.CONSOLE_ROLE === 'gateway') return;
     cron.schedule(process.env.ACTION_REBROADCAST_CRON || process.env.STREAMR_CRONSCHEDULE || '0 * * * *', async () => {
       await this.publishActions(await getSyncedPendingTransactions());

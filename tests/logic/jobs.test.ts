@@ -29,7 +29,9 @@ test.each(['prover', 'streamr'])('%s cron waits for a synchronized batch before 
   else expect(deliver).toHaveBeenCalledWith(records);
 });
 
-test('standalone format zero uses a single account schedule and skips per-uplink Streamr delivery', async () => {
+test.each(['standalone', 'gateway', 'central'])('%s format zero skips legacy schedules and per-uplink Streamr delivery', async role => {
+  const previous = process.env.CONSOLE_ROLE;
+  process.env.CONSOLE_ROLE = role;
   const format = process.env.METER_FORMAT;
   try {
     process.env.METER_FORMAT = '0';
@@ -47,6 +49,8 @@ test('standalone format zero uses a single account schedule and skips per-uplink
     }
     expect(cron.schedule).not.toHaveBeenCalled();
   } finally {
+    if (previous === undefined) delete process.env.CONSOLE_ROLE;
+    else process.env.CONSOLE_ROLE = previous;
     if (format === undefined) delete process.env.METER_FORMAT;
     else process.env.METER_FORMAT = format;
   }

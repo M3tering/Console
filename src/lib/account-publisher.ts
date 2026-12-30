@@ -6,7 +6,7 @@ import {
   accountDeviceId, rememberAccountDevice, retireAccount,
 } from '../store/sqlite';
 import { notifyHook } from './utils';
-import { parseAccount, PAYLOAD_BYTES, verifyAccount } from './protocol/account';
+import { InvalidAccount, parseAccount, PAYLOAD_BYTES, verifyAccount } from './protocol/account';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('[accounts]');
@@ -38,35 +38,55 @@ async function recoveryReply(id: number, key: string): Promise<Buffer | undefine
 }
 
 export async function collectAccount(data: Buffer, devEui: string, suppliedId?: number): Promise<Buffer | undefined> {
+  return (await acceptAccount(data, devEui, suppliedId)).reply;
+}
+
+// Managed replicas also need the authenticated route for subsequent keyless frames.
+export async function acceptAccount(data: Buffer, devEui: string, suppliedId?: number) {
   const { message, signature, payload, extra, total } = parseAccount(data);
   const cached = accountDeviceId(devEui);
   const known = cached ?? getMeterByDevEui(devEui)?.tokenId;
   if (known !== undefined && suppliedId !== undefined && suppliedId !== known) {
-    throw new Error('Conflicting meter ID');
+    throw new InvalidAccount('Conflicting meter ID');
   }
   let id = suppliedId ?? known;
   // This adapter recognizes a 32-byte key extension. Longer telemetry is opaque
   // once routed. A first contact without an ID needs the key before any telemetry.
   const keyHint = extra.length === 32 || (id === undefined && extra.length > 32)
     ? extra.subarray(0, 32) : undefined;
-  if (id === undefined && !keyHint) throw new Error('Missing meter ID or key');
+  if (id === undefined && !keyHint) throw new InvalidAccount('Missing meter ID or key');
   if (keyHint) verifyAccount(message, signature, keyHint);
   await contractsReady();
   await checkLayout();
   // Reverse lookup only supplies a candidate ID, even for retired keys. Always check
   // the active signer below, including for IDs supplied by an envelope or the cache.
   if (id === undefined) id = Number(await rollup.m3terId('0x' + keyHint!.toString('hex')));
-  if (!Number.isSafeInteger(id) || id < 0 || id >= 2 ** 34) throw new Error('Invalid meter ID');
+  if (!Number.isSafeInteger(id) || id < 0 || id >= 2 ** 34) throw new InvalidAccount('Invalid meter ID');
   const key: string = await rollup.publicKey(id);
   if (keyHint) {
-    if (key !== '0x' + keyHint.toString('hex')) throw new Error('Inactive meter key');
+    if (key !== '0x' + keyHint.toString('hex')) throw new InvalidAccount('Inactive meter key');
   } else {
     verifyAccount(message, signature, Buffer.from(key.slice(2), 'hex'));
   }
   if (cached === undefined) rememberAccountDevice(devEui, id);
-  if (total === 0n) return recoveryReply(id, key);
+  if (total === 0n) return { id, key, reply: await recoveryReply(id, key) };
+  storeAccount(id, key, payload, true);
+  return { id, key };
+}
+
+function storeAccount(id: number, key: string, payload: Buffer, publish: boolean) {
   const reading = { m3ter_id: id, message: payload.toString('hex') };
-  if (recordAccount(reading, key)) void notifyHook('onAccount', reading);
+  if (recordAccount(reading, key) && publish) void notifyHook('onAccount', reading);
+}
+
+// The caller verifies both signatures against the receipt key before this lookup.
+// An old, rotated key cannot supply new state or stall the replay queue forever.
+export async function mirrorAccount(id: number, key: string, devEui: string, evidence?: Buffer) {
+  await contractsReady();
+  await checkLayout();
+  if (await rollup.publicKey(id) !== key) return;
+  rememberAccountDevice(devEui, id);
+  if (evidence) storeAccount(id, key, evidence, process.env.CONSOLE_ROLE === 'central');
 }
 
 export async function unsettledAccounts() {

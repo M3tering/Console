@@ -86,7 +86,7 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     }
     devEui = message.deviceInfo.devEui;
     log = createMeterLogger({ devEui });
-    if (process.env.METER_FORMAT === '0' && !managedBilling.getStore()) {
+    if (process.env.METER_FORMAT === '0') {
       const { collectAccount } = await import('../lib/account-publisher');
       const reply = await collectAccount(uplinkPayload(message).bytes, devEui!, message.m3ter_id);
       // Never send a format-zero reading to the legacy FPort 2 command handler.

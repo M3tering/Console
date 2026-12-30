@@ -1,3 +1,4 @@
+import { InvalidAccount } from '../lib/protocol/account';
 import Database from 'better-sqlite3';
 import type { DownlinkSink, StateDownlink } from '../services/downlink';
 import type { MeterRecord, TransactionRecord } from '../types';
@@ -6,9 +7,14 @@ import { eventIdentity, eventFingerprint } from './operations';
 
 /** Older gateways list readings they already sent to a prover at handover; accepted and ignored. */
 export interface PublishedRecord { destination: string; tokenId: number; nonce: number; state: 'submitted' | 'uncertain' }
+export interface AccountReceipt { id: number; key: string }
+export interface AccountHandler {
+  accept(event: UplinkEvent): Promise<{account: AccountReceipt; decision: StateDownlink | null}>;
+  mirror(event: UplinkEvent, outcome: Outcome): Promise<void>;
+}
 /** `resume`: where the sender says the meter continues (after its unbroken run from the chain nonce).
  * Central sends it so a gateway, which holds only part of the history, steers meters the same way. */
-export interface BillingSnapshot { meter: MeterRecord | null; transactions: TransactionRecord[]; published?: PublishedRecord[]; resume?: number }
+export interface BillingSnapshot { account?: AccountReceipt; meter: MeterRecord | null; transactions: TransactionRecord[]; published?: PublishedRecord[]; resume?: number }
 export interface Outcome {
   id: string; state: 'offered' | 'processing' | 'decided' | 'uncertain' | 'rejected';
   active: boolean; decision: StateDownlink | null; snapshot: BillingSnapshot | null;
@@ -23,11 +29,11 @@ export interface Decider {
 export type HistoryAction = 'history-read' | 'history-import' | 'history-ack';
 type ProcessorRow = { id:string; gateway:string; fingerprint:string; event:string; state:Outcome['state']; decision:string|null; snapshot:string|null };
 
-/** Both central and fallback use this wrapper around the SAME billing handler.
- * Offer does no billing. A durable processing claim precedes the handler. Once
- * claimed, a missing result is never permission to recompute or change deciders. */
+/** Central and fallback persist ownership before processing. Nonce billing
+ * runs at most once. Signed maxima can safely be rechecked by their owner. */
 export class DurableProcessor implements Decider {
   history?: Decider['history'];
+  accounts?: AccountHandler;
   private db: Database.Database;
   private active = new Map<string,Promise<Outcome>>();
   private devices = new Map<string,Promise<unknown>>();
@@ -52,15 +58,29 @@ export class DurableProcessor implements Decider {
   async commit(gateway:string,id:string):Promise<Outcome> {
     const row=this.authorized(gateway,id);
     const existing=this.active.get(id);if(existing)return existing;
-    if(row.state!=='offered')return this.result(row);
+    // Rechecking a cumulative maximum is idempotent. Never retry nonce billing.
+    const retry = this.accounts && row.state === 'uncertain';
+    if(row.state!=='offered' && !retry)return this.result(row);
     const event=JSON.parse(row.event) as UplinkEvent;
     // Serialize by device as well as event. A newer report can supersede the
     // reply, but cannot race an older handler's nonce/database updates.
     const device=`${gateway}:${event.deviceInfo.devEui.toLowerCase()}`;
     const previous=this.devices.get(device) || Promise.resolve();
     const task=previous.catch(()=>{}).then(async()=>{
-      const claim=this.db.prepare("UPDATE managed_operations SET state='processing' WHERE id=? AND state='offered'").run(id);
+      const claim=this.db.prepare("UPDATE managed_operations SET state='processing' WHERE id=? AND state=?").run(id,row.state);
       if(!claim.changes)return this.result(this.authorized(gateway,id));
+      if (this.accounts) {
+        try {
+          const {account, decision} = await this.accounts.accept(event);
+          // Ordinary account updates are complete without a radio command.
+          this.db.prepare("UPDATE managed_operations SET state='decided',decision=?,snapshot=? WHERE id=?")
+            .run(decision ? JSON.stringify(decision) : null, JSON.stringify({meter:null,transactions:[],account}), id);
+        } catch (error) {
+          this.db.prepare('UPDATE managed_operations SET state=? WHERE id=?')
+            .run(error instanceof InvalidAccount ? 'rejected' : 'uncertain', id);
+        }
+        return this.result(this.authorized(gateway,id),false);
+      }
       try {
         await this.compute(event,async decision=>{
           if(decision.devEui.toLowerCase()!==event.deviceInfo.devEui.toLowerCase())throw new Error('Decision belongs to a different device.');
@@ -86,7 +106,7 @@ export class DurableProcessor implements Decider {
     const result=this.result(row);
     // After a process crash, return the durable billing state even if the last
     // result snapshot was never written. Do not run the decision handler again.
-    if(!result.active && !result.snapshot && row.state!=='offered') result.snapshot=this.snapshot(JSON.parse(row.event) as UplinkEvent);
+    if(!this.accounts && !result.active && !result.snapshot && row.state!=='offered') result.snapshot=this.snapshot(JSON.parse(row.event) as UplinkEvent);
     return result;
   }
   async reconcile(gateway:string,event:UplinkEvent,outcome:Outcome):Promise<void> {
@@ -97,7 +117,8 @@ export class DurableProcessor implements Decider {
     const row=this.authorized(gateway,outcome.id);
     if(this.active.has(outcome.id))throw new Error('Cannot reconcile an active operation.');
     if(row.decision && JSON.stringify(JSON.parse(row.decision))!==JSON.stringify(outcome.decision))throw new Error('Conflicting stored decisions.');
-    if(outcome.snapshot && this.importSnapshot)await this.importSnapshot(outcome.snapshot);
+    if(this.accounts)await this.accounts.mirror(event,outcome);
+    else if(outcome.snapshot && this.importSnapshot)await this.importSnapshot(outcome.snapshot);
     if(row.state==='offered')this.db.prepare('UPDATE managed_operations SET state=?,decision=?,snapshot=? WHERE id=?')
       .run(outcome.state==='decided'?'decided':'uncertain',outcome.decision?JSON.stringify(outcome.decision):null,JSON.stringify(outcome.snapshot),outcome.id);
   }
