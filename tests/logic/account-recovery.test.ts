@@ -142,6 +142,18 @@ test('upgrading preserves account routing and settled evidence across restarts',
   expect(rollup.m3terId).not.toHaveBeenCalled();
 });
 
+test('historical ID zero does not authorize enrollment, new evidence or recovery after rotation', async () => {
+  (rollup.publicKey as jest.Mock).mockResolvedValue('0x' + '11'.repeat(32));
+  for (const total of [512n, 0n]) {
+    await expect(collectAccount(payload(total, true), devEui)).rejects.toThrow('Inactive meter key');
+  }
+  expect(rollup.m3terId).toHaveBeenCalledWith(keyHex);
+  expect(rollup.publicKey).toHaveBeenCalledWith(0);
+  expect(accountDeviceId(devEui)).toBeUndefined();
+  expect(pendingAccounts()).toHaveLength(0);
+  expect(rollup.account).not.toHaveBeenCalled();
+});
+
 test('only signed data for the current key can seed recovery', async () => {
   const boot = payload(0n, true);
   const invalid = Buffer.from(boot);

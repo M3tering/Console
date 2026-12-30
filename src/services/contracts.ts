@@ -16,6 +16,7 @@ const rollupRef = process.env.ROLLUP_CONTRACT_ADDRESS || 'rollup.m3ter.eth';
 
 const rollupAbi = [
   'function nonce(uint64) external view returns (uint24)',
+  // Permanent identity lookup, including retired keys. publicKey(id) supplies the active signer.
   'function m3terId(bytes32 key) external view returns (uint64)',
   'function publicKey(uint64) view returns (bytes32)',
   'function ACCOUNT_UNIT_MWH() view returns (uint16)',

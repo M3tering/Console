@@ -118,6 +118,7 @@ export async function handleMessage(blob: Buffer, downlink: DownlinkSink = chirp
     if (payloadHadPublicKey) {
       const existing = getMeterByPublicKey(key);
       if (!existing) {
+        // First enrollment requires the current signer, even when the key has a historical ID.
         const tokenId = await meterIdFromPublicKeyContractCall(key);
         const latestNonce = await getLatestTransactionNonce(tokenId);
         const meter = { publicKey: key, devEui: devEui!, tokenId, latestNonce };

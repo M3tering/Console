@@ -24,6 +24,7 @@ const logger=createLogger('[central]');
 export async function importBillingSnapshot(snapshot:BillingSnapshot, distribute=true):Promise<void> {
       const meter=snapshot.meter;if(!meter)return;
       const known=getMeterByPublicKey(meter.publicKey);
+      // Preserve the established billing route. A new route must match the active onchain key.
       const token=known?.tokenId ?? await meterIdFromPublicKeyContractCall(meter.publicKey);
       if(token!==meter.tokenId)throw new Error('Reconciliation meter token does not match the contract.');
       const chainNonce=await meterLatestNonceContractCall(token);

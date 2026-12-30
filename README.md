@@ -24,7 +24,7 @@ first use   payload | public key (optional, 32 bytes)      105 bytes with key
 
 ### Discovery and reboot recovery
 
-The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves the active ID with `m3terId(key)`, checks `publicKey(id)` and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key.
+The standalone ChirpStack adapter receives uplinks on FPort 2. A new meter can append its public key to a signed reading. Console verifies the signature, resolves a candidate ID with `m3terId(key)`, checks that `publicKey(id)` still equals that nonzero key and remembers the device EUI in SQLite. An envelope with `m3ter_id` or an existing EUI mapping can also supply the ID. Later reports need only the payload. Every reading still has to verify against the active Rollup key. Reverse lookup on this Rollup survives rotation and revocation. An archived key can identify a meter without authorizing new readings, enrollment or recovery.
 
 For first contact without a route, put the key immediately after the signature and any telemetry after the key. For a known route this adapter treats an extension of exactly 32 bytes as a key and ignores other extensions. The relay queue and downstream HTTPS, Streamr and Waku envelopes carry only the 73-byte payload and the routing information those transports need.
 

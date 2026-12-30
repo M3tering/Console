@@ -53,11 +53,13 @@ export async function collectAccount(data: Buffer, devEui: string, suppliedId?: 
   if (keyHint) verifyAccount(message, signature, keyHint);
   await contractsReady();
   await checkLayout();
+  // Reverse lookup only supplies a candidate ID, even for retired keys. Always check
+  // the active signer below, including for IDs supplied by an envelope or the cache.
   if (id === undefined) id = Number(await rollup.m3terId('0x' + keyHint!.toString('hex')));
   if (!Number.isSafeInteger(id) || id < 0 || id >= 2 ** 34) throw new Error('Invalid meter ID');
   const key: string = await rollup.publicKey(id);
   if (keyHint) {
-    if (key !== '0x' + keyHint.toString('hex')) throw new Error('Unregistered meter key');
+    if (key !== '0x' + keyHint.toString('hex')) throw new Error('Inactive meter key');
   } else {
     verifyAccount(message, signature, Buffer.from(key.slice(2), 'hex'));
   }
